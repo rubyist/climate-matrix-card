@@ -111,8 +111,15 @@ class ClimateMatrixCard extends HTMLElement {
   setConfig(c) {
     if (!Array.isArray(c.rooms)) throw new Error('rooms: list required');
     if (c.unit != null && !unitOf(c.unit)) throw new Error('unit: must be C or F');
+    // trail: on | off | hover. YAML may read on/off as true/false, and a number is the
+    // old way of giving the length (0 meant off).
+    const tr = c.trail ?? 'on';
+    this._trailMode = tr === true ? 'on' : tr === false ? 'off'
+      : typeof tr === 'number' ? (tr > 0 ? 'on' : 'off') : String(tr).toLowerCase();
+    if (!['on', 'off', 'hover'].includes(this._trailMode)) throw new Error('trail: must be on, off or hover');
+    this._trailMins = Math.max(1, Number(c.trail_minutes ?? (typeof tr === 'number' && tr > 0 ? tr : 60)) || 60);
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
-               heat_color: '#e5534b', cool_color: '#4a90e2', trail: 60, ...c };
+               heat_color: '#e5534b', cool_color: '#4a90e2', ...c };
     this._k = null;                       // config changed: force a redraw
     this._hist = new Map();               // entity -> [[ms, value], ...] for the trails
     this._histLoaded = false;
@@ -130,11 +137,11 @@ class ClimateMatrixCard extends HTMLElement {
   }
   connectedCallback() {
     // Trails age even when no reading changes, so redraw every minute.
-    this._tick = setInterval(() => { if (this._rows && this.c.trail) this._render(); }, 60000);
+    this._tick = setInterval(() => { if (this._rows && this._minutes()) this._render(); }, 60000);
   }
   disconnectedCallback() { clearInterval(this._tick); }
-  _minutes() { return Math.max(0, Number(this.c.trail) || 0); }
-  // Load the last `trail` minutes of every room's readings once, then extend them from live updates.
+  _minutes() { return this._trailMode === 'off' ? 0 : this._trailMins; }
+  // Load the last `trail_minutes` of every room's readings once, then extend them from live updates.
   async _loadHistory(h) {
     this._histLoaded = true;
     const ids = [...new Set(this.c.rooms.filter(r => !(r.table_only ?? r.outdoor)).flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
@@ -264,7 +271,7 @@ class ClimateMatrixCard extends HTMLElement {
              class="setpoint ${p.kind} ${p.on ? 'on' : ''}"/>`;
 
     // Readings beyond the axis range fall off the chart, so they take no part in label layout.
-    // Trails: where each room was over the last `trail` minutes, sampled every minute,
+    // Trails: where each room was over the last `trail_minutes`, sampled every minute,
     // fading and thinning with age. They're clipped to the plot area.
     const mins = this._minutes(), now = Date.now(), trails = [];
     if (mins) for (const r of fit) {
@@ -314,6 +321,7 @@ class ClimateMatrixCard extends HTMLElement {
       .lbl{cursor:default;transition:stroke .15s} .lbl.hot{stroke:color-mix(in srgb, var(--c) 40%, var(--card-background-color))}
       .setpoint{stroke-width:1.5;stroke-dasharray:5 4;stroke-opacity:.6} .setpoint.on{stroke-dasharray:none;stroke-opacity:1}
       .trail{stroke-linecap:round;stroke-opacity:var(--o);pointer-events:none;transition:stroke-opacity .15s} .trail.hot{stroke-opacity:calc(var(--o) * 1.6 + .1)}
+      .trail-hover .trail:not(.hot){stroke-opacity:0}
       .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}
@@ -327,7 +335,7 @@ class ClimateMatrixCard extends HTMLElement {
       tr.out td:first-child{box-shadow:inset 3px 0 0 ${c.highlight_color}} td:first-child,th:first-child{padding-left:10px}
       .warn{color:var(--error-color)}</style>
       <ha-card><h2>${esc(c.title)}</h2>
-      <svg viewBox="0 0 ${W} ${H}">${g}</svg>
+      <svg viewBox="0 0 ${W} ${H}" class="trail-${this._trailMode}">${g}</svg>
       <table></table></ha-card>`;
     this._renderTable(focusCol);
   }
