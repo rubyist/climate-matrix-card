@@ -137,7 +137,7 @@ class ClimateMatrixCard extends HTMLElement {
   // Load the last `trail` minutes of every room's readings once, then extend them from live updates.
   async _loadHistory(h) {
     this._histLoaded = true;
-    const ids = [...new Set(this.c.rooms.flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
+    const ids = [...new Set(this.c.rooms.filter(r => !(r.table_only ?? r.outdoor)).flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
     if (!this._minutes() || !h.callWS || !ids.length) return;
     try {
       const res = await h.callWS({ type: 'history/history_during_period', entity_ids: ids,
@@ -171,7 +171,8 @@ class ClimateMatrixCard extends HTMLElement {
     const rows = c.rooms.map(r => {
       const s = h.states[r.temperature];
       const t = convert(parseFloat(s?.state), unitOf(s?.attributes?.unit_of_measurement) || unit, unit), rh = parseFloat(h.states[r.humidity]?.state);
-      return { ...r, t, rh, dp: dew(t, rh, unit), tUnit: unitOf(s?.attributes?.unit_of_measurement) || unit };
+      // `outdoor` is the old name for `table_only`.
+      return { ...r, tableOnly: !!(r.table_only ?? r.outdoor), t, rh, dp: dew(t, rh, unit), tUnit: unitOf(s?.attributes?.unit_of_measurement) || unit };
     }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
     const setpoints = this._setpoints(h, unit);
     const key = JSON.stringify([unit, setpoints, rows.map(r => [r.name, r.t, r.rh])]);
@@ -199,7 +200,7 @@ class ClimateMatrixCard extends HTMLElement {
   }
   _isOut(r) {
     const z = this._zone;
-    return !r.outdoor && !(r.t >= z.t[0] && r.t <= z.t[1] && r.rh >= z.h[0] && r.rh <= z.h[1]);
+    return !r.tableOnly && !(r.t >= z.t[0] && r.t <= z.t[1] && r.rh >= z.h[0] && r.rh <= z.h[1]);
   }
   // ascending -> descending -> YAML order
   _cycleSort(col) {
@@ -240,8 +241,8 @@ class ClimateMatrixCard extends HTMLElement {
   _render() {
     const c = this.c, rows = this._rows;
     const W = 600, H = 300, m = { l: 44, r: 12, t: 12, b: 30 };
-    // Outdoor sensors don't stretch the axes; they're drawn only when they happen to fit.
-    const fit = rows.filter(r => !r.outdoor);
+    // Table-only rooms (crawlspace, attic, outdoors) stay off the chart entirely.
+    const fit = rows.filter(r => !r.tableOnly);
     const sp = this._setpointList.map(p => p.t), zt = this._zone.t;
     const tx = axis(fit.map(r => r.t), [Math.min(zt[0], ...sp), Math.max(zt[1], ...sp)], this._unit.pad, this._unit.snap, c.t_min, c.t_max);
     const hy = axis(fit.map(r => Math.min(98, Math.max(2, r.rh))), this._zone.h, 2, 5, c.h_min, c.h_max);
@@ -266,7 +267,7 @@ class ClimateMatrixCard extends HTMLElement {
     // Trails: where each room was over the last `trail` minutes, sampled every minute,
     // fading and thinning with age. They're clipped to the plot area.
     const mins = this._minutes(), now = Date.now(), trails = [];
-    if (mins) for (const r of rows) {
+    if (mins) for (const r of fit) {
       const th = this._hist.get(r.temperature), hh = this._hist.get(r.humidity);
       if (!th || !hh) continue;
       const path = [];
@@ -287,7 +288,7 @@ class ClimateMatrixCard extends HTMLElement {
     g += `<clipPath id="plot"><rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}"/></clipPath>
           <g clip-path="url(#plot)">${trails.join('')}</g>`;
 
-    const pts = rows.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
+    const pts = fit.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
       .map(r => ({ key: r.temperature, name: r.name, x: X(r.t), y: Y(r.rh), w: this._textWidth(r.name), col: r.color || 'var(--primary-color)' }));
     const zx = X(z.t[1]) - 6, zy = Y(z.h[1]);
     const spots = placeLabels(pts, { x0: m.l, x1: W - 2, y0: 2, y1: H - m.b },

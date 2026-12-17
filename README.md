@@ -52,10 +52,14 @@ rooms:
     temperature: sensor.bedroom_temperature
     humidity: sensor.bedroom_humidity
     color: '#4d9fe8'
+  - name: Crawlspace
+    temperature: sensor.crawlspace_temperature
+    humidity: sensor.crawlspace_humidity
+    table_only: true
   - name: Outside
     temperature: sensor.outdoor_temperature
     humidity: sensor.outdoor_humidity
-    outdoor: true
+    table_only: true
 ```
 
 Replace the sensor names with your own. You can find them under **Developer tools → States**.
@@ -91,7 +95,7 @@ Give `zone`, `t_min` and `t_max` in the unit the card shows. Sensors that report
 | `temperature` | *required* | Temperature sensor. Use a different one for each room. |
 | `humidity` | *required* | Humidity sensor |
 | `color` | theme color | Color of the dot and label |
-| `outdoor` | `false` | Never highlight this room, and don't stretch the axes to fit it |
+| `table_only` | `false` | Show this room in the table but not on the chart, and never highlight it. Use it for spaces outside the comfort zone's purpose, such as a crawlspace, attic or outdoors. |
 
 Put quotes around hex colors, because YAML treats an unquoted `#` as a comment. Theme colors such as `var(--warning-color)` work too.
 
@@ -138,7 +142,7 @@ Water condenses on any surface colder than the dew point. If your windows are we
 
 **A room is missing:** one of its sensors is unavailable or its name is misspelled. The card skips rooms without both readings.
 
-**A room is in the table but not on the chart:** its reading is outside the chart's range. This is normal for outdoor sensors. Set limits such as `t_min: 20` to include it.
+**A room is in the table but not on the chart:** either it has `table_only: true`, or its reading is outside a limit you set with `t_min`, `t_max`, `h_min` or `h_max`.
 
 **An update isn't showing up:** your browser is using the old file. If you installed by hand, raise the number at the end of the resource URL (`?v=2`) and refresh. If that doesn't work, clear the browser's site data for Home Assistant, or in the phone app use **Settings → Companion app → Debugging → Reset frontend cache**.
 
