@@ -102,6 +102,29 @@ rooms:
   # ...
 ```
 
+## Reading the table
+
+Highlighted rows are indoor rooms whose temperature or humidity is outside your comfort zone.
+
+**Relative humidity (RH)** is how full the air is compared with the most it could hold at that temperature. Warm air can hold more, so RH drops as a room heats up even if the amount of water stays the same.
+
+**Dew point** is the temperature at which the air's moisture starts to condense. It depends on how much water is actually in the air, so you can compare it between rooms at different temperatures:
+
+- **Similar dew points, different RH:** the rooms hold about the same moisture, and temperature explains the difference. For example, 69.8 °F at 44% and 67.4 °F at 48% both have a dew point of about 47 °F. If the cooler room is outside your comfort zone, it needs heat, not a dehumidifier.
+- **One room several degrees higher:** something may be adding moisture, such as a shower, cooking, drying laundry, a damp crawlspace or a leak.
+- **One room several degrees lower:** it may be getting drier outdoor air, or have a dehumidifier running.
+
+As a rough guide to how it feels:
+
+| Dew point | Feel |
+| --- | --- |
+| Below 35 °F (2 °C) | Dry |
+| 35–55 °F (2–13 °C) | Comfortable |
+| 55–60 °F (13–16 °C) | Starting to feel humid |
+| Above 60 °F (16 °C) | Muggy, shown in red |
+
+Water condenses on any surface colder than the dew point. If your windows are wet inside, the glass is below the room's dew point.
+
 ## Troubleshooting
 
 **"Custom element doesn't exist: climate-matrix-card"**: the file isn't loading. Open `http://<your-home-assistant>:8123/local/climate-matrix-card.js`. If you don't see code, check that the file is in `/config/www/`. If you do, check the resource URL and that its type is JavaScript module.
