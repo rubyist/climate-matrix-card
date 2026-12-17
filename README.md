@@ -9,7 +9,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Arranges labels so they don't pile up when rooms have similar readings
 - Sorts by any column: click a header for ascending, again for descending, and again for your original order
 - Links the chart and table: hover over a dot, label or row to light up all three
-- Zooms in on a room when you click its dot, label or row, showing only that room's trail with the axes fitted to it. Click it again, the ✕ in the header, or an empty part of the chart to zoom out.
+- Zooms in on a room when you click its dot, label or row, showing only that room's trail with the axes fitted to it and markers every 15 minutes. Click it again, the ✕ in the header, or an empty part of the chart to zoom out.
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover
 - Shows your thermostat's heat and cool setpoints as red and blue lines
 - Calculates the dew point, shown in red above 60 °F (15.6 °C)

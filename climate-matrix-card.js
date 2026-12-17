@@ -342,7 +342,34 @@ class ClimateMatrixCard extends HTMLElement {
                   ...pts.map(p => ring(p, 9, 'fill="transparent" class="hit"')),
                   ...pts.map(p => ring(p, 4.5, `fill="${p.col}" class="dot"`))];
     const labels = pts.map((p, i) => `<text x="${(spots[i].box.x0 + spots[i].box.x1) / 2}" y="${(spots[i].box.y0 + spots[i].box.y1) / 2 + 4.5}" text-anchor="middle" fill="${p.col}" style="--c:${esc(p.col)}" class="lbl" data-room="${esc(p.key)}">${esc(p.name)}</text>`);
-    g += lines.join('') + dots.join('') + labels.join('');
+    // Zoomed in: mark the trail every 15 minutes (or wider, for long trails) so you can
+    // tell which way the room moved. Labels go wherever they don't collide, or are dropped.
+    let marks = '';
+    if (focus && paths.has(focus) && pts.length) {
+      const th = this._hist.get(focus.temperature), hh = this._hist.get(focus.humidity), col = pts[0].col;
+      const every = [15, 30, 60, 120].find(s => mins / s <= 6) || 240;
+      const taken = [spots[0].box, { x0: pts[0].x - 7, x1: pts[0].x + 7, y0: pts[0].y - 7, y1: pts[0].y + 7 }];
+      let last = [pts[0].x, pts[0].y];    // skip markers on top of the dot or the previous marker
+      for (let n = every; n <= mins; n += every) {
+        const t = valueAt(th, now - n * 60000), rh = valueAt(hh, now - n * 60000);
+        if (t === undefined || rh === undefined) continue;
+        const x = X(convert(t, focus.tUnit, this._unitKey)), y = Y(rh);
+        if (x < m.l || x > W - m.r || y < m.t || y > H - m.b || Math.hypot(x - last[0], y - last[1]) < 8) continue;
+        last = [x, y];
+        marks += `<circle cx="${x}" cy="${y}" r="3" fill="var(--card-background-color)" stroke="${col}" stroke-width="1.5" class="mark"/>`;
+        const text = n < 60 ? `${n} min` : `${n / 60} h`, w = this._textWidth(text) * 11 / 13, hgt = 12;
+        for (const [dx, dy] of [[1, -1], [1, 1], [-1, -1], [-1, 1], [1, 0], [-1, 0]]) {
+          const cx = x + dx * (7 + w / 2), cy = y + dy * 9;
+          const box = { x0: cx - w / 2, x1: cx + w / 2, y0: cy - hgt / 2, y1: cy + hgt / 2 };
+          if (box.x0 < m.l || box.x1 > W - m.r || box.y0 < m.t || box.y1 > H - m.b) continue;
+          if (taken.some(o => overlap(box, o) > 0)) continue;
+          taken.push(box, { x0: x - 4, x1: x + 4, y0: y - 4, y1: y + 4 });
+          marks += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" class="mark-lbl">${text}</text>`;
+          break;
+        }
+      }
+    }
+    g += lines.join('') + marks + dots.join('') + labels.join('');
 
     const focusCol = this.shadowRoot.activeElement?.dataset.col;
     this.shadowRoot.innerHTML = `<style>
@@ -371,6 +398,7 @@ class ClimateMatrixCard extends HTMLElement {
       tr.out td:first-child{box-shadow:inset 3px 0 0 ${c.highlight_color}} td:first-child,th:first-child{padding-left:10px}
       tr.focus td,tr.out.focus td{background:color-mix(in srgb, var(--primary-color) 18%, transparent)}
       tr.focus td:first-child{box-shadow:inset 3px 0 0 var(--primary-color)}
+      .mark{pointer-events:none} svg text.mark-lbl{font-size:11px;fill:var(--secondary-text-color);pointer-events:none}
       .zoomed .trail{stroke-opacity:calc(var(--o) * 1.2 + .25)}
       .warn{color:var(--error-color)}</style>
       <ha-card><h2>${esc(c.title)}${focus ? `<button class="zoom" data-zoomout>${esc(focus.name)} · last ${mins} min ✕</button>` : ''}</h2>
