@@ -17,7 +17,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 
 ### Zooming in on a room
 
-Click a room's dot, label or table row to see how it has moved. The chart shows only that room and its trail, with the axes fitted to the trail and a marker every 15 minutes. Its row is marked in the table.
+Click a room's dot, label or table row to see how it has moved. The chart shows only that room and its trail, with the axes fitted to the trail and a marker every 15 minutes. Its row is marked in the table. The chart glides into place while the other rooms fly off, and a trail that wasn't already showing draws itself in on the way. If your device is set to reduce motion, it switches without animating.
 
 ![Zoomed in on one room](images/zoomed.png)
 
