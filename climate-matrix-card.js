@@ -97,13 +97,25 @@ function axis(values, zone, pad, snap, min, max) {
   return { lo, hi, ticks };
 }
 
+// Value of a reading history ([[ms, value], ...], oldest first) at time `at`, interpolating
+// between reports and holding the newest one; undefined before the first report.
+function valueAt(hist, at) {
+  let i = hist.length - 1;
+  while (i >= 0 && hist[i][0] > at) i--;
+  if (i < 0) return undefined;
+  const [t0, v0] = hist[i], next = hist[i + 1];
+  return next ? v0 + (next[1] - v0) * (at - t0) / (next[0] - t0) : v0;
+}
+
 class ClimateMatrixCard extends HTMLElement {
   setConfig(c) {
     if (!Array.isArray(c.rooms)) throw new Error('rooms: list required');
     if (c.unit != null && !unitOf(c.unit)) throw new Error('unit: must be C or F');
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
-               heat_color: '#e5534b', cool_color: '#4a90e2', ...c };
+               heat_color: '#e5534b', cool_color: '#4a90e2', trail: 60, ...c };
     this._k = null;                       // config changed: force a redraw
+    this._hist = new Map();               // entity -> [[ms, value], ...] for the trails
+    this._histLoaded = false;
     this._spots = new Map();
     this._sort = this._sort || { col: null, dir: 1 };
     if (!this.shadowRoot) {
@@ -116,13 +128,50 @@ class ClimateMatrixCard extends HTMLElement {
       this.addEventListener('mouseleave', () => this._hover());
     }
   }
+  connectedCallback() {
+    // Trails age even when no reading changes, so redraw every minute.
+    this._tick = setInterval(() => { if (this._rows && this.c.trail) this._render(); }, 60000);
+  }
+  disconnectedCallback() { clearInterval(this._tick); }
+  _minutes() { return Math.max(0, Number(this.c.trail) || 0); }
+  // Load the last `trail` minutes of every room's readings once, then extend them from live updates.
+  async _loadHistory(h) {
+    this._histLoaded = true;
+    const ids = [...new Set(this.c.rooms.flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
+    if (!this._minutes() || !h.callWS || !ids.length) return;
+    try {
+      const res = await h.callWS({ type: 'history/history_during_period', entity_ids: ids,
+        start_time: new Date(Date.now() - this._minutes() * 60000).toISOString(),
+        minimal_response: true, no_attributes: true, significant_changes_only: false });
+      for (const [id, list] of Object.entries(res || {})) {
+        const past = list.map(e => [e.lu * 1000, parseFloat(e.s)]).filter(([, v]) => !isNaN(v));
+        const live = (this._hist.get(id) || []).filter(([t]) => t > (past.at(-1)?.[0] ?? 0));
+        this._hist.set(id, [...past, ...live]);
+      }
+      this._k = null;
+      if (this._hass) this.hass = this._hass;
+    } catch (e) { /* no history access: no trails */ }
+  }
+  _record(h) {
+    const cutoff = Date.now() - this._minutes() * 60000 - 3600000;   // keep an hour before the window
+    for (const id of new Set(this.c.rooms.flatMap(r => [r.temperature, r.humidity]))) {
+      const s = h.states[id], v = parseFloat(s?.state);
+      if (!s || isNaN(v)) continue;
+      const at = Date.parse(s.last_updated) || Date.now(), list = this._hist.get(id) || [];
+      if (!list.length || at > list.at(-1)[0]) list.push([at, v]);
+      while (list.length > 2 && list[1][0] < cutoff) list.shift();
+      this._hist.set(id, list);
+    }
+  }
   set hass(h) {
     const c = this.c;
+    this._hass = h;
+    if (this._minutes()) { this._record(h); if (!this._histLoaded) this._loadHistory(h); }
     const unit = unitOf(c.unit) || unitOf(h.config?.unit_system?.temperature) || 'F';
     const rows = c.rooms.map(r => {
       const s = h.states[r.temperature];
       const t = convert(parseFloat(s?.state), unitOf(s?.attributes?.unit_of_measurement) || unit, unit), rh = parseFloat(h.states[r.humidity]?.state);
-      return { ...r, t, rh, dp: dew(t, rh, unit) };
+      return { ...r, t, rh, dp: dew(t, rh, unit), tUnit: unitOf(s?.attributes?.unit_of_measurement) || unit };
     }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
     const setpoints = this._setpoints(h, unit);
     const key = JSON.stringify([unit, setpoints, rows.map(r => [r.name, r.t, r.rh])]);
@@ -131,6 +180,7 @@ class ClimateMatrixCard extends HTMLElement {
     this._rows = rows;
     this._setpointList = setpoints;
     this._unit = UNITS[unit];
+    this._unitKey = unit;
     this._zone = { t: this._unit.zone, h: [40, 60], ...c.zone };
     this._render();
   }
@@ -213,6 +263,30 @@ class ClimateMatrixCard extends HTMLElement {
              class="setpoint ${p.kind} ${p.on ? 'on' : ''}"/>`;
 
     // Readings beyond the axis range fall off the chart, so they take no part in label layout.
+    // Trails: where each room was over the last `trail` minutes, sampled every minute,
+    // fading and thinning with age. They're clipped to the plot area.
+    const mins = this._minutes(), now = Date.now(), trails = [];
+    if (mins) for (const r of rows) {
+      const th = this._hist.get(r.temperature), hh = this._hist.get(r.humidity);
+      if (!th || !hh) continue;
+      const path = [];
+      for (let i = mins; i >= 0; i--) {
+        const at = now - i * 60000, t = valueAt(th, at), rh = valueAt(hh, at);
+        if (t !== undefined && rh !== undefined) path.push([X(convert(t, r.tUnit, this._unitKey)), Y(rh), 1 - i / mins]);
+      }
+      if (path.length) path.push([X(r.t), Y(r.rh), 1]);   // always end at the dot
+      const col = r.color || 'var(--primary-color)';
+      for (let i = 1; i < path.length; i++) {
+        const [x1, y1, a1] = path[i - 1], [x2, y2, a2] = path[i];
+        if (Math.hypot(x2 - x1, y2 - y1) < 0.05) continue;
+        const a = (a1 + a2) / 2;
+        trails.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${(0.6 + 2.6 * a).toFixed(2)}"
+          style="--o:${(0.08 + 0.55 * a * a).toFixed(3)}" class="trail" data-room="${esc(r.temperature)}"/>`);
+      }
+    }
+    g += `<clipPath id="plot"><rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}"/></clipPath>
+          <g clip-path="url(#plot)">${trails.join('')}</g>`;
+
     const pts = rows.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
       .map(r => ({ key: r.temperature, name: r.name, x: X(r.t), y: Y(r.rh), w: this._textWidth(r.name), col: r.color || 'var(--primary-color)' }));
     const zx = X(z.t[1]) - 6, zy = Y(z.h[1]);
@@ -238,6 +312,7 @@ class ClimateMatrixCard extends HTMLElement {
       .halo{fill-opacity:0;pointer-events:none;transition:fill-opacity .15s} .halo.hot{fill-opacity:.45}
       .lbl{cursor:default;transition:stroke .15s} .lbl.hot{stroke:color-mix(in srgb, var(--c) 40%, var(--card-background-color))}
       .setpoint{stroke-width:1.5;stroke-dasharray:5 4;stroke-opacity:.6} .setpoint.on{stroke-dasharray:none;stroke-opacity:1}
+      .trail{stroke-linecap:round;stroke-opacity:var(--o);pointer-events:none;transition:stroke-opacity .15s} .trail.hot{stroke-opacity:calc(var(--o) * 1.6 + .1)}
       .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}
