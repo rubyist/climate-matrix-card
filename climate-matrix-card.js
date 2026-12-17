@@ -111,13 +111,11 @@ class ClimateMatrixCard extends HTMLElement {
   setConfig(c) {
     if (!Array.isArray(c.rooms)) throw new Error('rooms: list required');
     if (c.unit != null && !unitOf(c.unit)) throw new Error('unit: must be C or F');
-    // trail: on | off | hover. YAML may read on/off as true/false, and a number is the
-    // old way of giving the length (0 meant off).
+    // trail: on | off | hover. Some YAML parsers read unquoted on/off as true/false.
     const tr = c.trail ?? 'on';
-    this._trailMode = tr === true ? 'on' : tr === false ? 'off'
-      : typeof tr === 'number' ? (tr > 0 ? 'on' : 'off') : String(tr).toLowerCase();
+    this._trailMode = tr === true ? 'on' : tr === false ? 'off' : String(tr).toLowerCase();
     if (!['on', 'off', 'hover'].includes(this._trailMode)) throw new Error('trail: must be on, off or hover');
-    this._trailMins = Math.max(1, Number(c.trail_minutes ?? (typeof tr === 'number' && tr > 0 ? tr : 60)) || 60);
+    this._trailMins = Math.max(1, Number(c.trail_minutes ?? 60) || 60);
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
                heat_color: '#e5534b', cool_color: '#4a90e2', ...c };
     this._k = null;                       // config changed: force a redraw
@@ -144,7 +142,7 @@ class ClimateMatrixCard extends HTMLElement {
   // Load the last `trail_minutes` of every room's readings once, then extend them from live updates.
   async _loadHistory(h) {
     this._histLoaded = true;
-    const ids = [...new Set(this.c.rooms.filter(r => !(r.table_only ?? r.outdoor)).flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
+    const ids = [...new Set(this.c.rooms.filter(r => !r.table_only).flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
     if (!this._minutes() || !h.callWS || !ids.length) return;
     try {
       const res = await h.callWS({ type: 'history/history_during_period', entity_ids: ids,
@@ -178,8 +176,7 @@ class ClimateMatrixCard extends HTMLElement {
     const rows = c.rooms.map(r => {
       const s = h.states[r.temperature];
       const t = convert(parseFloat(s?.state), unitOf(s?.attributes?.unit_of_measurement) || unit, unit), rh = parseFloat(h.states[r.humidity]?.state);
-      // `outdoor` is the old name for `table_only`.
-      return { ...r, tableOnly: !!(r.table_only ?? r.outdoor), t, rh, dp: dew(t, rh, unit), tUnit: unitOf(s?.attributes?.unit_of_measurement) || unit };
+      return { ...r, tableOnly: !!r.table_only, t, rh, dp: dew(t, rh, unit), tUnit: unitOf(s?.attributes?.unit_of_measurement) || unit };
     }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
     const setpoints = this._setpoints(h, unit);
     const key = JSON.stringify([unit, setpoints, rows.map(r => [r.name, r.t, r.rh])]);
