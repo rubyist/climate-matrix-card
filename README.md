@@ -11,7 +11,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Links the chart and table: hover over a dot, label or row to light up all three
 - Zooms in on one room when you click it
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover
-- Shows your thermostat's heat and cool setpoints as red and blue lines
+- Shows your thermostat's heat and cool setpoints as red and blue lines, and how far each room is from the thermostat's own reading
 - Calculates the dew point, shown in red above 60 °F (15.6 °C)
 - Works in Fahrenheit or Celsius, following your Home Assistant settings
 
@@ -85,7 +85,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `zone` | see below | Comfort zone: low and high temperature (`t`) and humidity (`h`) |
 | `zone_color` | `'#9b5cff'` | Color of the comfort zone |
 | `highlight_color` | `'#c2a36b'` | Color of table rows outside the comfort zone |
-| `thermostat` | none | A `climate` entity whose setpoints to show: red for heat and blue for cool. A line is solid while that system is running, and dashed while it's idle. |
+| `thermostat` | none | A `climate` entity whose setpoints to show: red for heat and blue for cool. A line is solid while that system is running, and dashed while it's idle. The table also gets a Δ column: each room's temperature minus the thermostat's reading, in the heat or cool color when it's 2 °F (1 °C) or more. |
 | `heat_color` | `'#e5534b'` | Color of the heat setpoint line |
 | `cool_color` | `'#4a90e2'` | Color of the cool setpoint line |
 | `trail` | `on` | Each room's trail of recent readings: `on`, `off`, or `hover` to show it only while you hover over the room. Trails come from Home Assistant's history. A zoomed-in room always shows its trail. |

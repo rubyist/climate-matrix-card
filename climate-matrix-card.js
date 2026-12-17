@@ -16,7 +16,7 @@ const dew = (t, RH, unit) => {
 };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-const COLS = [['name', 'Area'], ['t', 'Temp'], ['rh', 'RH'], ['dp', 'Dew pt']];
+const COLS = [['name', 'Area'], ['t', 'Temp'], ['dt', 'Δ'], ['rh', 'RH'], ['dp', 'Dew pt']];
 
 // ---- label placement -------------------------------------------------------
 // Boxes are {x0, y0, x1, y1}; segments are [x1, y1, x2, y2].
@@ -335,11 +335,16 @@ class ClimateMatrixCard extends HTMLElement {
       return { ...r, tableOnly: !!r.table_only, t, rh, dp: dew(t, rh, unit), tUnit: unitOf(s?.attributes?.unit_of_measurement) || unit };
     }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
     const setpoints = this._setpoints(h, unit);
-    const key = JSON.stringify([unit, setpoints, rows.map(r => [r.name, r.t, r.rh])]);
+    // Each room's difference from the thermostat's own reading (NaN without a thermostat).
+    const ts = h.states[c.thermostat], tt = convert(parseFloat(ts?.attributes?.current_temperature),
+      unitOf(h.config?.unit_system?.temperature) || unit, unit);
+    for (const r of rows) r.dt = r.t - tt;
+    const key = JSON.stringify([unit, setpoints, tt, rows.map(r => [r.name, r.t, r.rh])]);
     if (key === this._k) return;          // only redraw when a reading changes
     this._k = key;
     this._rows = rows;
     this._setpointList = setpoints;
+    this._hasDelta = !isNaN(tt);
     this._unit = UNITS[unit];
     this._unitKey = unit;
     this._zone = { t: this._unit.zone, h: [40, 60], ...c.zone };
@@ -389,11 +394,16 @@ class ClimateMatrixCard extends HTMLElement {
   _renderTable(focusCol) {
     const s = this._sort;
     const root = this.shadowRoot.querySelector('table');
-    root.innerHTML = `<thead><tr>${COLS.map(([k, label]) => {
+    const cols = COLS.filter(([k]) => k !== 'dt' || this._hasDelta);
+    // Rooms 2 °F (1 °C) or more off the thermostat get the heat or cool color.
+    const far = this._unitKey === 'C' ? 1 : 2;
+    const delta = r => `<td class="dt" style="${Math.abs(r.dt) >= far ? `color:${r.dt > 0 ? this.c.heat_color : this.c.cool_color}` : ''}">${
+      Math.abs(r.dt) < 0.05 ? '0.0' : (r.dt > 0 ? '+' : '−') + Math.abs(r.dt).toFixed(1)}°</td>`;
+    root.innerHTML = `<thead><tr>${cols.map(([k, label]) => {
       const on = s.col === k;
       return `<th aria-sort="${on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-col="${k}" class="${on ? 'on' : ''}">${label}<span class="arr">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></button></th>`;
     }).join('')}</tr></thead><tbody>
-      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} ${r.tableOnly ? '' : 'zoomable'}" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°</td><td>${r.rh.toFixed(1)}%</td>
+      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} ${r.tableOnly ? '' : 'zoomable'}" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°</td>${this._hasDelta ? delta(r) : ''}<td>${r.rh.toFixed(1)}%</td>
         <td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°</td></tr>`).join('')}</tbody>`;
     if (focusCol) root.querySelector(`button[data-col="${focusCol}"]`)?.focus();
     if (this._hot) this._hover(this._hot);   // keep the glow when a reading updates mid-hover
