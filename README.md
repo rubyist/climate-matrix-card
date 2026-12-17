@@ -107,3 +107,7 @@ rooms:
 **A room is in the table but not on the chart:** its reading is outside the chart's range. This is normal for outdoor sensors. Set limits such as `t_min: 20` to include it.
 
 **An update isn't showing up:** your browser is using the old file. If you installed by hand, raise the number at the end of the resource URL (`?v=2`) and refresh. If that doesn't work, clear the browser's site data for Home Assistant, or in the phone app use **Settings → Companion app → Debugging → Reset frontend cache**.
+
+## License
+
+[MIT](LICENSE)
