@@ -5,15 +5,23 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 ![Climate Matrix card](images/screenshot.png)
 
 - Shades your comfort zone on the chart and highlights the rooms outside it in the table
-- Zooms the axes to fit your readings
+- Fits the axes to your readings
 - Arranges labels so they don't pile up when rooms have similar readings
 - Sorts by any column: click a header for ascending, again for descending, and again for your original order
 - Links the chart and table: hover over a dot, label or row to light up all three
-- Zooms in on a room when you click its dot, label or row, showing only that room's trail with the axes fitted to it and markers every 15 minutes. Click it again, the ✕ in the header, or an empty part of the chart to zoom out.
+- Zooms in on one room when you click it
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover
 - Shows your thermostat's heat and cool setpoints as red and blue lines
 - Calculates the dew point, shown in red above 60 °F (15.6 °C)
 - Works in Fahrenheit or Celsius, following your Home Assistant settings
+
+### Zooming in on a room
+
+Click a room's dot, label or table row to see how it has moved. The chart shows only that room and its trail, with the axes fitted to the trail and a marker every 15 minutes. Its row is marked in the table.
+
+![Zoomed in on one room](images/zoomed.png)
+
+Click another room's row to switch to it. To zoom out, click the same room again, the ✕ in the header, or an empty part of the chart.
 
 ## Install
 
