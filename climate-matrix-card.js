@@ -101,7 +101,8 @@ class ClimateMatrixCard extends HTMLElement {
   setConfig(c) {
     if (!Array.isArray(c.rooms)) throw new Error('rooms: list required');
     if (c.unit != null && !unitOf(c.unit)) throw new Error('unit: must be C or F');
-    this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b', ...c };
+    this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
+               heat_color: '#e5534b', cool_color: '#4a90e2', ...c };
     this._k = null;                       // config changed: force a redraw
     this._spots = new Map();
     this._sort = this._sort || { col: null, dir: 1 };
@@ -123,13 +124,28 @@ class ClimateMatrixCard extends HTMLElement {
       const t = convert(parseFloat(s?.state), unitOf(s?.attributes?.unit_of_measurement) || unit, unit), rh = parseFloat(h.states[r.humidity]?.state);
       return { ...r, t, rh, dp: dew(t, rh, unit) };
     }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
-    const key = JSON.stringify([unit, rows.map(r => [r.name, r.t, r.rh])]);
+    const setpoints = this._setpoints(h, unit);
+    const key = JSON.stringify([unit, setpoints, rows.map(r => [r.name, r.t, r.rh])]);
     if (key === this._k) return;          // only redraw when a reading changes
     this._k = key;
     this._rows = rows;
+    this._setpointList = setpoints;
     this._unit = UNITS[unit];
     this._zone = { t: this._unit.zone, h: [40, 60], ...c.zone };
     this._render();
+  }
+  // The thermostat's active setpoints, in the card's unit: [{ kind: 'heat' | 'cool', t, on }]
+  _setpoints(h, unit) {
+    const s = h.states[this.c.thermostat];
+    if (!s) return [];
+    const a = s.attributes || {}, from = unitOf(h.config?.unit_system?.temperature) || unit;
+    const pick = (kind, v) => isNaN(parseFloat(v)) ? [] :
+      [{ kind, t: convert(parseFloat(v), from, unit), on: a.hvac_action === (kind === 'heat' ? 'heating' : 'cooling') }];
+    if (s.state === 'heat') return pick('heat', a.temperature);
+    if (s.state === 'cool') return pick('cool', a.temperature);
+    if (s.state === 'heat_cool' || s.state === 'auto')
+      return [...pick('heat', a.target_temp_low), ...pick('cool', a.target_temp_high)];
+    return [];                            // off, fan only, dry
   }
   _isOut(r) {
     const z = this._zone;
@@ -176,7 +192,8 @@ class ClimateMatrixCard extends HTMLElement {
     const W = 600, H = 300, m = { l: 44, r: 12, t: 12, b: 30 };
     // Outdoor sensors don't stretch the axes; they're drawn only when they happen to fit.
     const fit = rows.filter(r => !r.outdoor);
-    const tx = axis(fit.map(r => r.t), this._zone.t, this._unit.pad, this._unit.snap, c.t_min, c.t_max);
+    const sp = this._setpointList.map(p => p.t), zt = this._zone.t;
+    const tx = axis(fit.map(r => r.t), [Math.min(zt[0], ...sp), Math.max(zt[1], ...sp)], this._unit.pad, this._unit.snap, c.t_min, c.t_max);
     const hy = axis(fit.map(r => Math.min(98, Math.max(2, r.rh))), this._zone.h, 2, 5, c.h_min, c.h_max);
     const X = v => m.l + (v - tx.lo) / (tx.hi - tx.lo) * (W - m.l - m.r);
     const Y = v => H - m.b - (v - hy.lo) / (hy.hi - hy.lo) * (H - m.t - m.b);
@@ -190,6 +207,10 @@ class ClimateMatrixCard extends HTMLElement {
     g += `<rect x="${X(z.t[0])}" y="${Y(z.h[1])}" width="${X(z.t[1]) - X(z.t[0])}" height="${Y(z.h[0]) - Y(z.h[1])}"
            fill="${c.zone_color}" fill-opacity=".12" stroke="${c.zone_color}" stroke-dasharray="4 3"/>
           <text x="${X(z.t[1]) - 6}" y="${Y(z.h[1]) + 16}" text-anchor="end" fill="${c.zone_color}">comfort zone</text>`;
+    // Thermostat setpoints: solid while that system is running, dashed while idle.
+    for (const p of this._setpointList) if (p.t >= tx.lo && p.t <= tx.hi)
+      g += `<line x1="${X(p.t)}" x2="${X(p.t)}" y1="${m.t}" y2="${H - m.b}" stroke="${c[p.kind + '_color']}"
+             class="setpoint ${p.kind} ${p.on ? 'on' : ''}"/>`;
 
     // Readings beyond the axis range fall off the chart, so they take no part in label layout.
     const pts = rows.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
@@ -216,6 +237,7 @@ class ClimateMatrixCard extends HTMLElement {
       .lead{stroke-width:1;stroke-opacity:.65} .dot{stroke:var(--card-background-color);stroke-width:1}
       .halo{fill-opacity:0;pointer-events:none;transition:fill-opacity .15s} .halo.hot{fill-opacity:.45}
       .lbl{cursor:default;transition:stroke .15s} .lbl.hot{stroke:color-mix(in srgb, var(--c) 40%, var(--card-background-color))}
+      .setpoint{stroke-width:1.5;stroke-dasharray:5 4;stroke-opacity:.6} .setpoint.on{stroke-dasharray:none;stroke-opacity:1}
       .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}

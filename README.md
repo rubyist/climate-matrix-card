@@ -9,6 +9,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Arranges labels so they don't pile up when rooms have similar readings
 - Sorts by any column: click a header for ascending, again for descending, and again for your original order
 - Links the chart and table: hover over a dot, label or row to light up all three
+- Shows your thermostat's heat and cool setpoints as red and blue lines
 - Calculates the dew point, shown in red above 60 °F (15.6 °C)
 - Works in Fahrenheit or Celsius, following your Home Assistant settings
 
@@ -70,6 +71,9 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `zone` | see below | Comfort zone: low and high temperature (`t`) and humidity (`h`) |
 | `zone_color` | `'#9b5cff'` | Color of the comfort zone |
 | `highlight_color` | `'#c2a36b'` | Color of table rows outside the comfort zone |
+| `thermostat` | none | A `climate` entity whose setpoints to show: red for heat and blue for cool. A line is solid while that system is running, and dashed while it's idle. |
+| `heat_color` | `'#e5534b'` | Color of the heat setpoint line |
+| `cool_color` | `'#4a90e2'` | Color of the cool setpoint line |
 | `t_min`, `t_max` | automatic | Fixed limits for the temperature axis |
 | `h_min`, `h_max` | automatic | Fixed limits for the humidity axis |
 
@@ -97,6 +101,7 @@ zone:
   t: [66, 74]   # °F; in Celsius, something like [19, 23]
   h: [35, 55]
 zone_color: '#4caf87'
+thermostat: climate.my_thermostat
 highlight_color: var(--warning-color)
 rooms:
   # ...
