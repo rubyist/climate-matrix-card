@@ -1,6 +1,18 @@
-const dew = (F, RH) => {
-  const T = (F - 32) * 5 / 9, g = Math.log(RH / 100) + 17.62 * T / (243.12 + T);
-  return 243.12 * g / (17.62 - g) * 9 / 5 + 32;
+const toC = f => (f - 32) * 5 / 9, toF = c => c * 9 / 5 + 32;
+const convert = (v, from, to) => from === to ? v : to === 'C' ? toC(v) : toF(v);
+// 'C' or 'F' from things like '°C', 'f' or 'F'; undefined for anything else
+const unitOf = s => /^°?([CF])$/i.exec(String(s ?? '').trim())?.[1].toUpperCase();
+
+// Per-unit defaults: comfort zone, and the padding and rounding of the temperature axis.
+const UNITS = {
+  F: { zone: [68, 76], pad: 1, snap: 2, muggy: 60 },
+  C: { zone: [20, 24], pad: 0.5, snap: 1, muggy: toC(60) },
+};
+
+// Dew point (Magnus formula), in and out in the given unit
+const dew = (t, RH, unit) => {
+  const T = convert(t, unit, 'C'), g = Math.log(RH / 100) + 17.62 * T / (243.12 + T);
+  return convert(243.12 * g / (17.62 - g), 'C', unit);
 };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -80,7 +92,7 @@ function placeLabels(points, bounds, blocked, prev) {
 function axis(values, zone, pad, snap, min, max) {
   const lo = min ?? Math.floor(Math.min(zone[0], ...values.map(v => v - pad)) / snap) * snap;
   const hi = max ?? Math.ceil(Math.max(zone[1], ...values.map(v => v + pad)) / snap) * snap;
-  const span = hi - lo, step = span <= 12 ? 2 : span <= 40 ? 5 : 10, ticks = [];
+  const span = hi - lo, step = [1, 2, 5, 10, 20].find(s => span / s <= 8) || 50, ticks = [];
   for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
   return { lo, hi, ticks };
 }
@@ -88,7 +100,8 @@ function axis(values, zone, pad, snap, min, max) {
 class ClimateMatrixCard extends HTMLElement {
   setConfig(c) {
     if (!Array.isArray(c.rooms)) throw new Error('rooms: list required');
-    this.c = { title: 'Climate matrix', zone: { t: [68, 76], h: [40, 60] }, zone_color: '#9b5cff', highlight_color: '#c2a36b', ...c };
+    if (c.unit != null && !unitOf(c.unit)) throw new Error('unit: must be C or F');
+    this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b', ...c };
     this._k = null;                       // config changed: force a redraw
     this._spots = new Map();
     this._sort = this._sort || { col: null, dir: 1 };
@@ -104,18 +117,22 @@ class ClimateMatrixCard extends HTMLElement {
   }
   set hass(h) {
     const c = this.c;
+    const unit = unitOf(c.unit) || unitOf(h.config?.unit_system?.temperature) || 'F';
     const rows = c.rooms.map(r => {
-      const t = parseFloat(h.states[r.temperature]?.state), rh = parseFloat(h.states[r.humidity]?.state);
-      return { ...r, t, rh, dp: dew(t, rh) };
+      const s = h.states[r.temperature];
+      const t = convert(parseFloat(s?.state), unitOf(s?.attributes?.unit_of_measurement) || unit, unit), rh = parseFloat(h.states[r.humidity]?.state);
+      return { ...r, t, rh, dp: dew(t, rh, unit) };
     }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
-    const key = JSON.stringify(rows.map(r => [r.name, r.t, r.rh]));
+    const key = JSON.stringify([unit, rows.map(r => [r.name, r.t, r.rh])]);
     if (key === this._k) return;          // only redraw when a reading changes
     this._k = key;
     this._rows = rows;
+    this._unit = UNITS[unit];
+    this._zone = { t: this._unit.zone, h: [40, 60], ...c.zone };
     this._render();
   }
   _isOut(r) {
-    const z = this.c.zone;
+    const z = this._zone;
     return !r.outdoor && !(r.t >= z.t[0] && r.t <= z.t[1] && r.rh >= z.h[0] && r.rh <= z.h[1]);
   }
   // ascending -> descending -> YAML order
@@ -150,7 +167,7 @@ class ClimateMatrixCard extends HTMLElement {
       return `<th aria-sort="${on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-col="${k}" class="${on ? 'on' : ''}">${label}<span class="arr">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></button></th>`;
     }).join('')}</tr></thead><tbody>
       ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''}" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°</td><td>${r.rh.toFixed(1)}%</td>
-        <td class="${r.dp > 60 ? 'warn' : ''}">${r.dp.toFixed(1)}°</td></tr>`).join('')}</tbody>`;
+        <td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°</td></tr>`).join('')}</tbody>`;
     if (focusCol) root.querySelector(`button[data-col="${focusCol}"]`)?.focus();
     if (this._hot) this._hover(this._hot);   // keep the glow when a reading updates mid-hover
   }
@@ -159,8 +176,8 @@ class ClimateMatrixCard extends HTMLElement {
     const W = 600, H = 300, m = { l: 44, r: 12, t: 12, b: 30 };
     // Outdoor sensors don't stretch the axes; they're drawn only when they happen to fit.
     const fit = rows.filter(r => !r.outdoor);
-    const tx = axis(fit.map(r => r.t), c.zone.t, 1, 2, c.t_min, c.t_max);
-    const hy = axis(fit.map(r => Math.min(98, Math.max(2, r.rh))), c.zone.h, 2, 5, c.h_min, c.h_max);
+    const tx = axis(fit.map(r => r.t), this._zone.t, this._unit.pad, this._unit.snap, c.t_min, c.t_max);
+    const hy = axis(fit.map(r => Math.min(98, Math.max(2, r.rh))), this._zone.h, 2, 5, c.h_min, c.h_max);
     const X = v => m.l + (v - tx.lo) / (tx.hi - tx.lo) * (W - m.l - m.r);
     const Y = v => H - m.b - (v - hy.lo) / (hy.hi - hy.lo) * (H - m.t - m.b);
     let g = '';
@@ -169,7 +186,7 @@ class ClimateMatrixCard extends HTMLElement {
       g += `<line x1="${X(v)}" x2="${X(v)}" y1="${m.t}" y2="${H - m.b}" class="grid"/><text x="${X(v)}" y="${H - 8}" text-anchor="middle" class="ax">${v}°</text>`;
     for (const v of hy.ticks)
       g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end" class="ax">${v}%</text>`;
-    const z = c.zone;
+    const z = this._zone;
     g += `<rect x="${X(z.t[0])}" y="${Y(z.h[1])}" width="${X(z.t[1]) - X(z.t[0])}" height="${Y(z.h[0]) - Y(z.h[1])}"
            fill="${c.zone_color}" fill-opacity=".12" stroke="${c.zone_color}" stroke-dasharray="4 3"/>
           <text x="${X(z.t[1]) - 6}" y="${Y(z.h[1]) + 16}" text-anchor="end" fill="${c.zone_color}">comfort zone</text>`;

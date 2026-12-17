@@ -9,9 +9,8 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Arranges labels so they don't pile up when rooms have similar readings
 - Sorts by any column: click a header for ascending, again for descending, and again for your original order
 - Links the chart and table: hover over a dot, label or row to light up all three
-- Calculates the dew point, shown in red above 60°
-
-**Fahrenheit only.** The card expects temperature sensors that report in °F.
+- Calculates the dew point, shown in red above 60 °F (15.6 °C)
+- Works in Fahrenheit or Celsius, following your Home Assistant settings
 
 ## Install
 
@@ -67,11 +66,16 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | --- | --- | --- |
 | `rooms` | *required* | The list of rooms, described below |
 | `title` | `Climate matrix` | Heading at the top of the card |
-| `zone` | `{ t: [68, 76], h: [40, 60] }` | Comfort zone: low and high temperature (`t`) and humidity (`h`). Set both together. |
+| `unit` | from Home Assistant | `F` or `C`, to show a different unit from the one Home Assistant uses |
+| `zone` | see below | Comfort zone: low and high temperature (`t`) and humidity (`h`) |
 | `zone_color` | `'#9b5cff'` | Color of the comfort zone |
 | `highlight_color` | `'#c2a36b'` | Color of table rows outside the comfort zone |
 | `t_min`, `t_max` | automatic | Fixed limits for the temperature axis |
 | `h_min`, `h_max` | automatic | Fixed limits for the humidity axis |
+
+The comfort zone defaults to 40–60% humidity and 68–76 °F, or 20–24 °C in Celsius.
+
+Give `zone`, `t_min` and `t_max` in the unit the card shows. Sensors that report in the other unit are converted for you.
 
 ### Each room
 
@@ -90,7 +94,7 @@ Example with a custom comfort zone and colors:
 ```yaml
 type: custom:climate-matrix-card
 zone:
-  t: [66, 74]
+  t: [66, 74]   # °F; in Celsius, something like [19, 23]
   h: [35, 55]
 zone_color: '#4caf87'
 highlight_color: var(--warning-color)
