@@ -82,7 +82,6 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `humidity` | *required* | Humidity sensor |
 | `color` | theme color | Color of the dot and label |
 | `outdoor` | `false` | Never highlight this room, and don't stretch the axes to fit it |
-| `label` | right | Set to `left` to prefer the label on the left of the dot |
 
 Put quotes around hex colors, because YAML treats an unquoted `#` as a comment. Theme colors such as `var(--warning-color)` work too.
 

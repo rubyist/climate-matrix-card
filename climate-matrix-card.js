@@ -38,13 +38,12 @@ function candidates(p) {
       const d = Math.hypot(ex - p.x, ey - p.y) || 1;
       line = [p.x + (ex - p.x) / d * 5, p.y + (ey - p.y) / d * 5, ex, ey];
     }
-    const want = p.left ? -1 : 1;         // `label: left` is a preference, not a rule
-    out.push({ id: `${r}/${i}`, box, line, base: r - NEAR + (1 - want * dx) * 4 });
+    out.push({ id: `${r}/${i}`, box, line, base: r - NEAR + (1 - dx) * 4 });   // prefer close, then right
   }
   return out;
 }
 
-// points: [{key, x, y, w, left}]; prev: Map of key -> last candidate id, so that
+// points: [{key, x, y, w}]; prev: Map of key -> last candidate id, so that
 // labels don't hop around when a reading moves slightly.
 function placeLabels(points, bounds, blocked, prev) {
   const dots = points.map(p => ({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 }));
@@ -177,8 +176,7 @@ class ClimateMatrixCard extends HTMLElement {
 
     // Readings beyond the axis range fall off the chart, so they take no part in label layout.
     const pts = rows.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
-      .map(r => ({ key: r.temperature, name: r.name, x: X(r.t), y: Y(r.rh), w: this._textWidth(r.name),
-                   left: r.label === 'left', col: r.color || 'var(--primary-color)' }));
+      .map(r => ({ key: r.temperature, name: r.name, x: X(r.t), y: Y(r.rh), w: this._textWidth(r.name), col: r.color || 'var(--primary-color)' }));
     const zx = X(z.t[1]) - 6, zy = Y(z.h[1]);
     const spots = placeLabels(pts, { x0: m.l, x1: W - 2, y0: 2, y1: H - m.b },
       [{ x0: zx - this._textWidth('comfort zone'), x1: zx, y0: zy + 4, y1: zy + 20 }], this._spots);
