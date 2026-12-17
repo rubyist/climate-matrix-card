@@ -1,0 +1,110 @@
+# Climate Matrix Card
+
+A Home Assistant dashboard card that plots every room's temperature and humidity on one chart, so you can see at a glance which rooms are comfortable and which aren't.
+
+![Climate Matrix card](images/screenshot.png)
+
+- Shades your comfort zone on the chart and highlights the rooms outside it in the table
+- Zooms the axes to fit your readings
+- Arranges labels so they don't pile up when rooms have similar readings
+- Sorts by any column: click a header for ascending, again for descending, and again for your original order
+- Links the chart and table: hover over a dot, label or row to light up all three
+- Calculates the dew point, shown in red above 60°
+
+**Fahrenheit only.** The card expects temperature sensors that report in °F.
+
+## Install
+
+### By hand
+
+1. Copy `climate-matrix-card.js` into the `www` folder inside your Home Assistant config folder (`/config/www/`). Create `www` if it isn't there, then restart Home Assistant.
+2. Go to **Settings → Dashboards → ⋮ → Resources**. If you don't see Resources, turn on **Advanced mode** in your user profile.
+3. Choose **Add resource**, enter the URL below, and pick **JavaScript module**:
+
+   ```
+   /local/climate-matrix-card.js?v=1
+   ```
+
+4. Refresh your browser.
+
+### With HACS
+
+This works if the repository is hosted publicly on GitHub.
+
+1. In HACS, open **⋮ → Custom repositories**.
+2. Paste this repository's URL and choose the type **Dashboard**.
+3. Find **Climate Matrix Card** in HACS, download it, and refresh your browser.
+
+## Add it to a dashboard
+
+Edit your dashboard, choose **Add card**, and search for **Climate Matrix**. It starts with up to six devices that report both temperature and humidity. If it finds none, or you want different rooms, edit the YAML:
+
+```yaml
+type: custom:climate-matrix-card
+title: Climate Matrix
+rooms:
+  - name: Living Room
+    temperature: sensor.living_room_temperature
+    humidity: sensor.living_room_humidity
+    color: '#81d4fa'
+  - name: Bedroom
+    temperature: sensor.bedroom_temperature
+    humidity: sensor.bedroom_humidity
+    color: '#4d9fe8'
+  - name: Outside
+    temperature: sensor.outdoor_temperature
+    humidity: sensor.outdoor_humidity
+    outdoor: true
+```
+
+Replace the sensor names with your own. You can find them under **Developer tools → States**.
+
+## Options
+
+### Card
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `rooms` | *required* | The list of rooms, described below |
+| `title` | `Climate matrix` | Heading at the top of the card |
+| `zone` | `{ t: [68, 76], h: [40, 60] }` | Comfort zone: low and high temperature (`t`) and humidity (`h`). Set both together. |
+| `zone_color` | `'#9b5cff'` | Color of the comfort zone |
+| `highlight_color` | `'#c2a36b'` | Color of table rows outside the comfort zone |
+| `t_min`, `t_max` | automatic | Fixed limits for the temperature axis |
+| `h_min`, `h_max` | automatic | Fixed limits for the humidity axis |
+
+### Each room
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `name` | *required* | Name shown on the chart and in the table |
+| `temperature` | *required* | Temperature sensor. Use a different one for each room. |
+| `humidity` | *required* | Humidity sensor |
+| `color` | theme color | Color of the dot and label |
+| `outdoor` | `false` | Never highlight this room, and don't stretch the axes to fit it |
+| `label` | right | Set to `left` to prefer the label on the left of the dot |
+
+Put quotes around hex colors, because YAML treats an unquoted `#` as a comment. Theme colors such as `var(--warning-color)` work too.
+
+Example with a custom comfort zone and colors:
+
+```yaml
+type: custom:climate-matrix-card
+zone:
+  t: [66, 74]
+  h: [35, 55]
+zone_color: '#4caf87'
+highlight_color: var(--warning-color)
+rooms:
+  # ...
+```
+
+## Troubleshooting
+
+**"Custom element doesn't exist: climate-matrix-card"**: the file isn't loading. Open `http://<your-home-assistant>:8123/local/climate-matrix-card.js`. If you don't see code, check that the file is in `/config/www/`. If you do, check the resource URL and that its type is JavaScript module.
+
+**A room is missing:** one of its sensors is unavailable or its name is misspelled. The card skips rooms without both readings.
+
+**A room is in the table but not on the chart:** its reading is outside the chart's range. This is normal for outdoor sensors. Set limits such as `t_min: 20` to include it.
+
+**An update isn't showing up:** your browser is using the old file. If you installed by hand, raise the number at the end of the resource URL (`?v=2`) and refresh. If that doesn't work, clear the browser's site data for Home Assistant, or in the phone app use **Settings → Companion app → Debugging → Reset frontend cache**.
