@@ -155,8 +155,7 @@ class ClimateMatrixCard extends HTMLElement {
         if (b) return this._cycleSort(b.dataset.col);
         if (e.target.closest('[data-zoomout]')) return this._zoom(null);
         const room = e.target.closest('[data-room]')?.dataset.room;
-        const charted = room && this._rows?.some(r => r.temperature === room && !r.tableOnly);
-        if (charted) this._zoom(this._focus === room ? null : room);
+        if (room && this._rows?.some(r => r.temperature === room)) this._zoom(this._focus === room ? null : room);
         else if (e.target.closest('svg') && this._focus) this._zoom(null);   // empty chart area
       });
       this.shadowRoot.addEventListener('mouseover', e => this._hover(e.target.closest('[data-room]')?.dataset.room));
@@ -203,16 +202,18 @@ class ClimateMatrixCard extends HTMLElement {
     const goal = { tx: [to.tx.lo, to.tx.hi], hy: [to.hy.lo, to.hy.hi] };
     // Whether a room's trail shows in the overview: always with trails on, and in hover mode
     // for the room under the pointer (usually the one just clicked).
-    const shows = k => this._trailMode === 'on' || (this._trailMode === 'hover' && this._hot === k) ? 1 : 0;
+    // Table-only rooms have no overview dot or trail: they appear only when zoomed in on.
+    const shows = r => !r.tableOnly && (this._trailMode === 'on' || (this._trailMode === 'hover' && this._hot === r.temperature)) ? 1 : 0;
+    const here = r => !r.tableOnly ? 1 : 0;
     // Each room's dot and trail visibility before (0) and after (1), and how zoomed-in its
     // trail looks (zoomed trails are brighter). A trail that wasn't showing draws itself in,
     // oldest end first, during the move; one that was showing just stays.
-    const rooms = to.fit.map(r => {
+    const rooms = this._rows.filter(r => !r.tableOnly || r.temperature === room || r.temperature === prev).map(r => {
       const k = r.temperature;
-      const sweep = k === room && !(!prev && shows(k));
-      const trail = k === room ? [1, 1] : k === prev ? [1, room ? 0 : shows(k)] : [prev ? 0 : shows(k), room ? 0 : shows(k)];
+      const sweep = k === room && !(!prev && shows(r));
+      const trail = k === room ? [1, 1] : k === prev ? [1, room ? 0 : shows(r)] : [prev ? 0 : shows(r), room ? 0 : shows(r)];
       return { r, path: this._path(r, this._trailMins, now), sweep, trail,
-               dot: [!prev || k === prev ? 1 : 0, !room || k === room ? 1 : 0],
+               dot: [k === prev || !prev && here(r) ? 1 : 0, k === room || !room && here(r) ? 1 : 0],
                zoomed: [k === prev ? 1 : 0, k === room ? 1 : 0] };
     });
     // Markers fade in (or out) in place: the new room's, and the old room's when leaving it.
@@ -292,7 +293,7 @@ class ClimateMatrixCard extends HTMLElement {
     return this._histReady;
   }
   async _fetchHistory(h) {
-    const ids = [...new Set(this.c.rooms.filter(r => !r.table_only).flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
+    const ids = [...new Set(this.c.rooms.flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
     if (!h.callWS || !ids.length) return;
     try {
       const res = await h.callWS({ type: 'history/history_during_period', entity_ids: ids,
@@ -403,7 +404,7 @@ class ClimateMatrixCard extends HTMLElement {
       const on = s.col === k;
       return `<th aria-sort="${on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-col="${k}" class="${on ? 'on' : ''}">${label}<span class="arr">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></button></th>`;
     }).join('')}</tr></thead><tbody>
-      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} ${r.tableOnly ? '' : 'zoomable'}" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°</td>${this._hasDelta ? delta(r) : ''}<td>${r.rh.toFixed(1)}%</td>
+      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} zoomable" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°</td>${this._hasDelta ? delta(r) : ''}<td>${r.rh.toFixed(1)}%</td>
         <td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°</td></tr>`).join('')}</tbody>`;
     if (focusCol) root.querySelector(`button[data-col="${focusCol}"]`)?.focus();
     if (this._hot) this._hover(this._hot);   // keep the glow when a reading updates mid-hover
@@ -424,8 +425,9 @@ class ClimateMatrixCard extends HTMLElement {
     const c = this.c, now = Date.now();
     // Table-only rooms (crawlspace, attic, outdoors) stay off the chart entirely.
     const fit = this._rows.filter(r => !r.tableOnly);
-    // Zoomed in: only that room, with its trail always on and the axes fitted to the trail.
-    const focus = focusKey && fit.find(r => r.temperature === focusKey);
+    // Zoomed in: only that room (table-only ones too), with its trail always on and the axes
+    // fitted to the trail.
+    const focus = focusKey && this._rows.find(r => r.temperature === focusKey);
     const shown = focus ? [focus] : fit, mins = focus ? this._trailMins : this._minutes();
     const paths = new Map();
     for (const r of shown) { const p = this._path(r, mins, now); if (p.length) paths.set(r, p); }

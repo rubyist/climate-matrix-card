@@ -21,7 +21,7 @@ Click a room's dot, label or table row to see how it has moved. The chart shows 
 
 ![Zoomed in on one room](images/zoomed.png)
 
-Click another room's row to switch to it. To zoom out, click the same room again, the ✕ in the header, or an empty part of the chart.
+Click another room's row to switch to it. Rows for `table_only` rooms zoom too, so you can see how the crawlspace or outdoors has been trending. To zoom out, click the same room again, the ✕ in the header, or an empty part of the chart.
 
 ## Install
 
@@ -105,7 +105,7 @@ Give `zone`, `t_min` and `t_max` in the unit the card shows. Sensors that report
 | `temperature` | *required* | Temperature sensor. Use a different one for each room. |
 | `humidity` | *required* | Humidity sensor |
 | `color` | theme color | Color of the dot and label |
-| `table_only` | `false` | Show this room in the table but not on the chart, and never highlight it. Use it for spaces outside the comfort zone's purpose, such as a crawlspace, attic or outdoors. |
+| `table_only` | `false` | Show this room in the table but not on the chart, and never highlight it. Clicking its row still zooms the chart to it. Use it for spaces outside the comfort zone's purpose, such as a crawlspace, attic or outdoors. |
 
 Put quotes around hex colors, because YAML treats an unquoted `#` as a comment. Theme colors such as `var(--warning-color)` work too.
 
