@@ -204,6 +204,7 @@ const midnight = ms => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return 
 const CLOCK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 const PLAY = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6.5" y="5.5" width="4" height="13" rx="1"/><rect x="13.5" y="5.5" width="4" height="13" rx="1"/></svg>';
+const FILM = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/></svg>';
 const CMP = [[0, 'Off'], [1, '1 d'], [2, '2 d'], [3, '3 d'], [7, '7 d']];
 const PRESETS = [[360, '6 h'], [720, '12 h'], [1440, '24 h'], [4320, '3 d'], [10080, '7 d']];
 
@@ -219,6 +220,65 @@ function niceTicks(lo, hi, max) {
 }
 const lerp = (a, b, e) => a + (b - a) * e;
 const ease = p => p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;   // cubic in-out
+
+// ---- MP4 -------------------------------------------------------------------
+// A plain MP4 around one H.264 track: `samples` are [bytes, isKey], `avcC` the encoder's
+// decoder description. Layout: ftyp, mdat (every sample, in order), moov (the index).
+function mp4(samples, avcC, width, height, fps) {
+  const enc = new TextEncoder();
+  const u = (n, b) => { const a = new Uint8Array(b); for (let i = b - 1; i >= 0; i--) { a[i] = n & 255; n = Math.floor(n / 256); } return a; };
+  const cat = parts => { const n = parts.reduce((s, p) => s + p.length, 0), o = new Uint8Array(n); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o; };
+  const box = (type, ...parts) => { const body = cat(parts); return cat([u(body.length + 8, 4), enc.encode(type), body]); };
+  const full = (type, flags, ...parts) => box(type, u(flags, 4), ...parts);   // version 0
+  const zeros = n => new Uint8Array(n);
+  const matrix = cat([0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(v => u(v, 4)));
+  const scale = fps * 100, delta = 100, dur = samples.length * delta;
+  const ftyp = box('ftyp', enc.encode('isom'), u(512, 4), enc.encode('isomiso2avc1mp41'));
+  const size = samples.reduce((s, [d]) => s + d.length, 0);
+  const mdatHead = cat([u(size + 8, 4), enc.encode('mdat')]);
+  const keys = samples.map(([, k], i) => k ? i + 1 : 0).filter(Boolean);
+  const avc1 = box('avc1', zeros(6), u(1, 2), zeros(16), u(width, 2), u(height, 2), u(0x480000, 4), u(0x480000, 4),
+    zeros(4), u(1, 2), zeros(32), u(0x18, 2), u(0xffff, 2), box('avcC', new Uint8Array(avcC)));
+  const stbl = box('stbl',
+    full('stsd', 0, u(1, 4), avc1),
+    full('stts', 0, u(1, 4), u(samples.length, 4), u(delta, 4)),
+    full('stss', 0, u(keys.length, 4), ...keys.map(k => u(k, 4))),
+    full('stsc', 0, u(1, 4), u(1, 4), u(samples.length, 4), u(1, 4)),
+    full('stsz', 0, u(0, 4), u(samples.length, 4), ...samples.map(([d]) => u(d.length, 4))),
+    full('stco', 0, u(1, 4), u(ftyp.length + mdatHead.length, 4)));
+  const moov = box('moov',
+    full('mvhd', 0, zeros(8), u(scale, 4), u(dur, 4), u(0x10000, 4), u(0x100, 2), zeros(10), matrix, zeros(24), u(2, 4)),
+    box('trak',
+      full('tkhd', 3, zeros(8), u(1, 4), zeros(4), u(dur, 4), zeros(8), zeros(8), matrix, u(width * 65536, 4), u(height * 65536, 4)),
+      box('mdia',
+        full('mdhd', 0, zeros(8), u(scale, 4), u(dur, 4), u(0x55c4, 2), zeros(2)),
+        full('hdlr', 0, zeros(4), enc.encode('vide'), zeros(12), enc.encode('Climate matrix\0')),
+        box('minf', full('vmhd', 1, zeros(8)), box('dinf', full('dref', 0, u(1, 4), full('url ', 1))), stbl))));
+  return new Blob([ftyp, mdatHead, ...samples.map(([d]) => d), moov], { type: 'video/mp4' });
+}
+
+// The chart's own styles: in the card, and in each frame of an exported video.
+const CHART_CSS = `
+  .chart text{font-size:13px;paint-order:stroke;stroke:var(--card-background-color);stroke-width:4px;stroke-linejoin:round}
+  .grid{stroke:var(--divider-color)} .ax{fill:var(--secondary-text-color)}
+  .lead{stroke-width:1;stroke-opacity:.65} .dot{stroke:var(--card-background-color);stroke-width:1}
+  .halo{fill-opacity:0;pointer-events:none;transition:fill-opacity .15s} .halo.hot{fill-opacity:.45}
+  .setpoint{stroke-width:1.5;stroke-dasharray:5 4;stroke-opacity:.6} .setpoint.on{stroke-dasharray:none;stroke-opacity:1}
+  .trail{stroke-linecap:round;stroke-opacity:var(--o);pointer-events:none;transition:stroke-opacity .15s} .trail.hot{stroke-opacity:calc(var(--o) * 1.6 + .1)}
+  .trail-hover .trail:not(.hot){stroke-opacity:0}
+  .act{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:calc(var(--o) * .7);pointer-events:none;transition:stroke-opacity .15s}
+  .act.hot{stroke-opacity:calc(var(--o) * .9 + .1)} .zoomed .act{stroke-opacity:min(.7, calc(var(--o) * .7 + .25))}
+  .trail-hover .act:not(.hot){stroke-opacity:0}
+  .dewl{fill:none;stroke:var(--secondary-text-color);stroke-opacity:.2;stroke-width:1;pointer-events:none}
+  .dewl.muggy{stroke:var(--error-color);stroke-opacity:.4;stroke-dasharray:4 3}
+  .chart text.dewl-lbl{font-size:10px;fill:var(--secondary-text-color);fill-opacity:.8;pointer-events:none} .chart text.dewl-lbl.muggy{fill:var(--error-color)}
+  .ghost{fill:none;stroke-width:1.5;stroke-dasharray:3 3;stroke-opacity:.4;stroke-linejoin:round;pointer-events:none;transition:stroke-opacity .15s}
+  .ghost.hot{stroke-opacity:.8} .zoomed .ghost{stroke-opacity:.6} .trail-hover .ghost:not(.hot){stroke-opacity:0}
+  .ghost-link{stroke-width:1;stroke-dasharray:1 3;stroke-linecap:round;stroke-opacity:.45;pointer-events:none} .ghost-link.hot{stroke-opacity:.9}
+  .ghost-dot{fill:var(--card-background-color);stroke-width:1.5;stroke-opacity:.75;pointer-events:none} .ghost-dot.hot{stroke-opacity:1}
+  .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
+  .mark{pointer-events:none} svg text.mark-lbl{font-size:11px;fill:var(--secondary-text-color);pointer-events:none}
+  .zoomed .trail{stroke-opacity:calc(var(--o) * 1.2 + .25)}`;
 
 class ClimateMatrixCard extends HTMLElement {
   setConfig(c) {
@@ -249,6 +309,8 @@ class ClimateMatrixCard extends HTMLElement {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: 'open' });
       this.shadowRoot.addEventListener('click', e => {
+        if (e.target.closest('[data-export]')) return this._exportClick();
+        if (this._export && !this._export.blob && !this._export.error) return;   // exporting: the chart is busy
         if (e.target.closest('[data-live]')) { this._closePop(); return this._setWhen(null); }
         if (e.target.closest('[data-uncmp]')) { this._closePop(); return this._setCompare(0); }
         if (e.target.closest('[data-pop]')) return this._pop ? this._closePop() : this._openPop();
@@ -275,7 +337,7 @@ class ClimateMatrixCard extends HTMLElement {
     this._tick = setInterval(() => { if (this._rows && !this._when && (this._minutes() || this._focus)) this._render(); }, 60000);
     document.addEventListener('click', this._docClick);
   }
-  disconnectedCallback() { clearInterval(this._tick); this._stopAnim(); this._pausePlay(); document.removeEventListener('click', this._docClick); }
+  disconnectedCallback() { if (this._export) this._export.cancel = true; clearInterval(this._tick); this._stopAnim(); this._pausePlay(); document.removeEventListener('click', this._docClick); }
   // The time the chart shows (now, unless looking at the past), and how many minutes of trail
   // lead up to it: a range's whole length, or the trail setting (always on when zoomed in).
   _now() { return this._play ? this._play.at : this._when ? this._when.to ?? this._when.at : Date.now(); }
@@ -470,6 +532,7 @@ class ClimateMatrixCard extends HTMLElement {
   // ---- the past -------------------------------------------------------------
   // Show a moment ({ at }), a range ({ from, to }) or live (null).
   _setWhen(w) {
+    if (this._export?.blob || this._export?.error) this._export = null;   // a finished video was for the old range
     cancelAnimationFrame(this._whenFrame); this._whenFrame = null;   // a pending slider move is stale now
     this._stopPlay(); this._play = null;
     this._when = w;
@@ -516,7 +579,7 @@ class ClimateMatrixCard extends HTMLElement {
     const w = this._when, p = this._play, at = p ? p.at : w.to;
     if (el._w !== w) {
       el._w = w;
-      el.innerHTML = `<button data-play aria-label="Play"></button><input type="range" data-k="seek" min="0" max="1000" aria-label="Playback position"><span class="ptime"></span>`;
+      el.innerHTML = `<button data-play aria-label="Play"></button><input type="range" data-k="seek" min="0" max="1000" aria-label="Playback position"><span class="ptime"></span><button data-export class="export"></button>`;
     }
     el.hidden = false;
     const b = el.querySelector('[data-play]'), playing = !!p?.playing;
@@ -526,7 +589,187 @@ class ClimateMatrixCard extends HTMLElement {
     if (this.shadowRoot.activeElement !== seek || playing) seek.value = String(Math.round((at - w.from) / (w.to - w.from) * 1000));
     seek.style.setProperty('--p', `${(at - w.from) / (w.to - w.from) * 100}%`);
     const o = w.to - w.from > 86400000 ? { weekday: 'short', hour: 'numeric', minute: '2-digit' } : { hour: 'numeric', minute: '2-digit' };
-    el.querySelector('.ptime').textContent = this._fmt(at, o);
+    const x = this._export, xb = el.querySelector('[data-export]');
+    el.querySelector('.ptime').textContent = !x ? this._fmt(at, o) : x.error ? 'Export failed' : x.blob ? 'Video ready' : `Exporting ${Math.floor(x.p * 100)}%`;
+    el.classList.toggle('busy', !!x);
+    b.disabled = seek.disabled = !!x;
+    const [icon, tip] = !x || x.error ? [FILM, 'Export video'] : x.blob ? ['Save video', 'Save video'] : ['✕', 'Stop exporting'];
+    if (xb.dataset.icon !== tip) { xb.dataset.icon = tip; xb.innerHTML = icon; xb.setAttribute('aria-label', tip); xb.title = tip; }
+    xb.classList.toggle('save', !!x?.blob);
+  }
+  // ---- exporting a range as video -------------------------------------------
+  // Plays the range frame by frame (not in real time), draws each frame of the chart at
+  // 1920×1080 with a header of title, time and what the system is doing, and encodes an
+  // MP4 with WebCodecs, or records WebM in real time where WebCodecs can't encode H.264.
+  _exportClick() {
+    const x = this._export;
+    if (!x) return this._exportVideo();
+    if (x.blob) return this._saveVideo();
+    x.cancel = true;                      // exporting: stop
+  }
+  async _exportVideo() {
+    if (!this._isRange() || this._export) return;
+    this._closePop(); this._pausePlay(); this._hover();
+    const x = this._export = { p: 0, cancel: false }, w = this._when, keep = this._play;
+    this._renderPlayer();
+    try {
+      // Wait for the range's history (and the comparison's) and for a zoom to finish.
+      for (let i = 0; !this._pastData() || (this._cmp && !this._ghostData()) || this._anim || this._waiting; i++) {
+        if (i > 150 || x.cancel) throw new Error(x.cancel ? 'cancelled' : 'history not loaded');
+        await new Promise(r => setTimeout(r, 200));
+      }
+      const VW = 1920, VH = 1080, TOP = VH - VW * H / W, fps = 30;
+      const n = Math.max(2, Math.round(this._playDur() / 1000 * fps)), hold = 2 * fps;   // then 2 s on the last frame
+      const cv = document.createElement('canvas'); cv.width = VW; cv.height = VH;
+      const ctx = cv.getContext('2d'), look = this._videoLook();
+      const draw = async at => {
+        this._play = { at, playing: false }; this._k = null; this._update();
+        const img = new Image(), url = URL.createObjectURL(new Blob([this._frameSvg(look, VW, VW * H / W)], { type: 'image/svg+xml' }));
+        img.src = url;
+        try { await img.decode(); } finally { URL.revokeObjectURL(url); }
+        ctx.fillStyle = look.bg; ctx.fillRect(0, 0, VW, VH);
+        this._videoHeader(ctx, look, at, VW, TOP);
+        ctx.drawImage(img, 0, TOP, VW, VH - TOP);
+      };
+      const frames = n + hold, atOf = i => w.from + (w.to - w.from) * Math.min(1, i / (n - 1));
+      const name = `climate-${localStamp(w.from).replace(/[T:]/g, '-')}`;
+      const out = await this._encodeMp4(cv, frames, fps, atOf, draw, x).catch(e => { if (e.message === 'no-codec') return null; throw e; })
+        ?? await this._recordWebm(cv, frames, fps, atOf, draw, x);
+      x.blob = out; x.name = `${name}.${out.type.includes('mp4') ? 'mp4' : 'webm'}`;
+      // A download needs a recent click on touch devices (the share sheet does): there, ask.
+      if (!(navigator.maxTouchPoints > 0 && navigator.canShare)) this._saveVideo();
+    } catch (e) {
+      if (e.message !== 'cancelled') { console.error('climate-matrix-card: video export failed', e); x.error = true; }
+      if (!x.error) this._export = null;
+    } finally {
+      this._play = keep; this._k = null; this._update(); this._renderPlayer();
+      if (x.error) setTimeout(() => { if (this._export === x) { this._export = null; this._renderPlayer(); } }, 4000);
+    }
+  }
+  async _saveVideo() {
+    const x = this._export;
+    if (!x?.blob) return;
+    this._export = null; this._renderPlayer();
+    const file = new File([x.blob], x.name, { type: x.blob.type });
+    if (navigator.maxTouchPoints > 0 && navigator.canShare?.({ files: [file] })) {
+      try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'), url = URL.createObjectURL(file);
+    a.href = url; a.download = x.name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  async _encodeMp4(cv, frames, fps, atOf, draw, x) {
+    if (typeof VideoEncoder === 'undefined') throw new Error('no-codec');
+    const base = { width: cv.width, height: cv.height, bitrate: 10e6, framerate: fps, avc: { format: 'avc' } };
+    let cfg = null;
+    for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.420028'])
+      if ((await VideoEncoder.isConfigSupported({ ...base, codec }).catch(() => ({})))?.supported) { cfg = { ...base, codec }; break; }
+    if (!cfg) throw new Error('no-codec');
+    const samples = [];
+    let avcC = null, fail = null, last = null;
+    const enc = new VideoEncoder({
+      output: (chunk, meta) => {
+        if (meta?.decoderConfig?.description) avcC ??= meta.decoderConfig.description;
+        const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); samples.push([d, chunk.type === 'key']);
+      },
+      error: e => { fail = e; },
+    });
+    enc.configure(cfg);
+    try {
+      for (let i = 0; i < frames; i++) {
+        if (x.cancel) throw new Error('cancelled');
+        if (fail) throw fail;
+        if (atOf(i) !== last) await draw(last = atOf(i));   // the closing hold repeats the last frame
+        const f = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+        enc.encode(f, { keyFrame: i % (fps * 2) === 0 });
+        f.close();
+        while (enc.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5));
+        x.p = (i + 1) / frames; this._renderPlayer();
+      }
+      await enc.flush();
+    } finally { if (enc.state !== 'closed') enc.close(); }
+    if (fail) throw fail;
+    if (!avcC) throw new Error('no-codec');
+    const desc = avcC instanceof ArrayBuffer ? avcC : avcC.buffer.slice(avcC.byteOffset, avcC.byteOffset + avcC.byteLength);
+    return mp4(samples, desc, cv.width, cv.height, fps);
+  }
+  // Without WebCodecs: record the canvas while drawing frames at their real pace.
+  async _recordWebm(cv, frames, fps, atOf, draw, x) {
+    if (!cv.captureStream || typeof MediaRecorder === 'undefined') throw new Error('video export not supported here');
+    const type = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    const stream = cv.captureStream(0), track = stream.getVideoTracks()[0];
+    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 10e6 }), parts = [];
+    rec.ondataavailable = e => e.data.size && parts.push(e.data);
+    const done = new Promise(r => { rec.onstop = r; });
+    await draw(atOf(0)); rec.start();
+    const t0 = performance.now();
+    try {
+      for (let i = 0; i < frames; i++) {
+        if (x.cancel) throw new Error('cancelled');
+        if (i && atOf(i) !== atOf(i - 1)) await draw(atOf(i));
+        else if (i) {                     // the closing hold: a recorder drops frames that don't change
+          const ctx = cv.getContext('2d'); ctx.fillStyle = i % 2 ? 'rgba(128,128,128,.02)' : 'rgba(0,0,0,.02)'; ctx.fillRect(0, cv.height - 1, 1, 1);
+        }
+        track.requestFrame?.();
+        x.p = (i + 1) / frames; this._renderPlayer();
+        const wait = t0 + (i + 1) * 1000 / fps - performance.now();
+        if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      }
+    } finally { rec.stop(); await done; track.stop(); }
+    return new Blob(parts, { type: rec.mimeType || type });
+  }
+  // The card's theme, resolved, for drawing outside it.
+  _videoLook() {
+    const card = this.shadowRoot.querySelector('ha-card') || this, cs = getComputedStyle(card);
+    const v = (name, d) => cs.getPropertyValue(name).trim() || d;
+    let bg = cs.backgroundColor;
+    if (!bg || /rgba\(.*,\s*0\)$|transparent/.test(bg)) bg = v('--card-background-color', '#1c1c1c');
+    return {
+      bg, font: cs.fontFamily || 'Roboto, sans-serif',
+      vars: { '--card-background-color': bg, '--primary-color': v('--primary-color', '#03a9f4'), '--divider-color': v('--divider-color', 'rgba(127,127,127,.25)'),
+              '--secondary-text-color': v('--secondary-text-color', '#9b9b9b'), '--primary-text-color': v('--primary-text-color', '#e1e1e1'), '--error-color': v('--error-color', '#db4437') },
+    };
+  }
+  // The chart as it is now, as a standalone SVG document of the given pixel size.
+  _frameSvg(look, pw, ph) {
+    const svg = this.shadowRoot.querySelector('svg.chart').cloneNode(true);
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('width', pw); svg.setAttribute('height', ph);
+    svg.setAttribute('class', svg.getAttribute('class').replace(/\benter-\w+/g, ''));
+    svg.setAttribute('style', Object.entries(look.vars).map(([k, val]) => `${k}:${val}`).join(';') + `;font-family:${look.font}`);
+    svg.querySelectorAll('.hot').forEach(el => el.classList.remove('hot'));
+    const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    style.textContent = CHART_CSS;
+    svg.prepend(style);
+    return new XMLSerializer().serializeToString(svg);
+  }
+  _videoHeader(ctx, look, at, VW, TOP) {
+    const L = look.vars, w = this._when, pad = 56, c = this.c;
+    const focus = this._rows?.find(r => r.temperature === this._focus);
+    const title = [c.title, focus?.name].filter(Boolean).join(' · ');
+    const sub = [this._whenLabel(), this._cmp ? `dashed: ${this._cmp} ${this._cmp === 1 ? 'day' : 'days'} earlier` : ''].filter(Boolean).join(' · ');
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = L['--primary-text-color']; ctx.font = `500 40px ${look.font}`;
+    ctx.fillText(title || sub, pad, 62);
+    if (title) { ctx.fillStyle = L['--secondary-text-color']; ctx.font = `26px ${look.font}`; ctx.fillText(sub, pad, 100); }
+    // The time, large, and what the system is doing then.
+    ctx.textAlign = 'right';
+    const o = w.to - w.from > 86400000 ? { weekday: 'short', hour: 'numeric', minute: '2-digit' } : { hour: 'numeric', minute: '2-digit' };
+    ctx.fillStyle = L['--primary-text-color']; ctx.font = `500 56px ${look.font}`;
+    const time = this._fmt(at, o), tw = ctx.measureText(time).width;
+    ctx.fillText(time, VW - pad, 82);
+    const acts = this._actSrc(), kind = KIND[acts[indexAt(acts, at)]?.[1]];
+    const label = { heat: 'Heating', cool: 'Cooling', fan: 'Fan' }[kind] || 'Idle';
+    const col = kind ? c[kind + '_color'] : L['--secondary-text-color'];
+    ctx.font = `30px ${look.font}`;
+    const right = VW - pad - tw - 40, lw = ctx.measureText(label).width;
+    ctx.fillStyle = col; ctx.fillText(label, right, 78);
+    ctx.beginPath(); ctx.arc(right - lw - 20, 68, 10, 0, 7); ctx.fill();
+    // How far through the range.
+    const f = (at - w.from) / (w.to - w.from), y = TOP - 10, x0 = pad, x1 = VW - pad;
+    ctx.fillStyle = L['--divider-color']; ctx.fillRect(x0, y, x1 - x0, 4);
+    ctx.fillStyle = L['--primary-color']; ctx.fillRect(x0, y, (x1 - x0) * f, 4);
   }
   // Compare with the same view `days` earlier (0: off).
   _setCompare(days) {
@@ -826,6 +1069,7 @@ class ClimateMatrixCard extends HTMLElement {
   }
   // Light up a room's dot, label, leader line and table row together.
   _hover(room) {
+    if (this._export && room) return;
     this._hot = room;
     this.shadowRoot.querySelectorAll('[data-room]').forEach(el => el.classList.toggle('hot', el.dataset.room === room));
   }
@@ -1172,21 +1416,9 @@ class ClimateMatrixCard extends HTMLElement {
       .pop button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
       .empty td{text-align:center;color:var(--secondary-text-color);padding:12px}
       .zoom:hover{color:var(--primary-text-color)} .zoom:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
-      svg.chart{width:100%;height:auto;display:block} .chart text{font-size:13px;paint-order:stroke;stroke:var(--card-background-color);stroke-width:4px;stroke-linejoin:round}
-      .grid{stroke:var(--divider-color)} .ax{fill:var(--secondary-text-color)}
-      .lead{stroke-width:1;stroke-opacity:.65} .dot{stroke:var(--card-background-color);stroke-width:1}
-      .halo{fill-opacity:0;pointer-events:none;transition:fill-opacity .15s} .halo.hot{fill-opacity:.45}
+      svg.chart{width:100%;height:auto;display:block} ${CHART_CSS}
       .lbl,.hit{cursor:pointer} tr.zoomable{cursor:pointer}
       .lbl{transition:stroke .15s} .lbl.hot{stroke:color-mix(in srgb, var(--c) 40%, var(--card-background-color))}
-      .setpoint{stroke-width:1.5;stroke-dasharray:5 4;stroke-opacity:.6} .setpoint.on{stroke-dasharray:none;stroke-opacity:1}
-      .trail{stroke-linecap:round;stroke-opacity:var(--o);pointer-events:none;transition:stroke-opacity .15s} .trail.hot{stroke-opacity:calc(var(--o) * 1.6 + .1)}
-      .trail-hover .trail:not(.hot){stroke-opacity:0}
-      .act{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:calc(var(--o) * .7);pointer-events:none;transition:stroke-opacity .15s}
-      .act.hot{stroke-opacity:calc(var(--o) * .9 + .1)} .zoomed .act{stroke-opacity:min(.7, calc(var(--o) * .7 + .25))}
-      .trail-hover .act:not(.hot){stroke-opacity:0}
-      .dewl{fill:none;stroke:var(--secondary-text-color);stroke-opacity:.2;stroke-width:1;pointer-events:none}
-      .dewl.muggy{stroke:var(--error-color);stroke-opacity:.4;stroke-dasharray:4 3}
-      .chart text.dewl-lbl{font-size:10px;fill:var(--secondary-text-color);fill-opacity:.8;pointer-events:none} .chart text.dewl-lbl.muggy{fill:var(--error-color)}
       .stats{margin:6px 2px 0;font-size:12px;line-height:1.5;color:var(--secondary-text-color)} .stats[hidden]{display:none} .stats b{font-weight:500;color:var(--primary-text-color)}
       .player{display:flex;align-items:center;gap:10px;margin:6px 0 2px;font-size:13px;color:var(--secondary-text-color)} .player[hidden]{display:none}
       .player button{all:unset;cursor:pointer;display:inline-flex;padding:3px;border-radius:50%;color:var(--primary-color)}
@@ -1196,16 +1428,14 @@ class ClimateMatrixCard extends HTMLElement {
       .player input::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:var(--primary-color);border:none}
       .player input::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--primary-color);border:none}
       .player input:focus-visible{outline:2px solid var(--primary-color);outline-offset:4px}
+      .player .export{color:var(--secondary-text-color);font-size:13px} .player .export:hover{color:var(--primary-text-color)}
+      .player .export.save{padding:3px 10px;border-radius:12px;color:var(--primary-color);border:1px solid var(--primary-color)}
+      .player button:disabled,.player input:disabled{opacity:.4;cursor:default} .player.busy .ptime{min-width:7.5em}
       .ptime{min-width:5.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
-      .ghost{fill:none;stroke-width:1.5;stroke-dasharray:3 3;stroke-opacity:.4;stroke-linejoin:round;pointer-events:none;transition:stroke-opacity .15s}
-      .ghost.hot{stroke-opacity:.8} .zoomed .ghost{stroke-opacity:.6} .trail-hover .ghost:not(.hot){stroke-opacity:0}
-      .ghost-link{stroke-width:1;stroke-dasharray:1 3;stroke-linecap:round;stroke-opacity:.45;pointer-events:none} .ghost-link.hot{stroke-opacity:.9}
-      .ghost-dot{fill:var(--card-background-color);stroke-width:1.5;stroke-opacity:.75;pointer-events:none} .ghost-dot.hot{stroke-opacity:1}
       .right>*{white-space:nowrap} .cmp{display:inline-flex;align-items:center;border-radius:14px;border:1px dashed var(--divider-color);color:var(--secondary-text-color)}
       .cmp button{all:unset;cursor:pointer;padding:2px 4px 2px 9px} .cmp button[data-uncmp]{padding:2px 9px 2px 4px}
       .cmp button:hover{color:var(--primary-text-color)} .cmp button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
       .pop .sub{color:var(--secondary-text-color);margin:2px 0 -4px;padding-top:8px;border-top:1px solid var(--divider-color)}
-      .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}
       th button{all:unset;cursor:pointer;padding:2px 0} th button:hover,th button.on{color:var(--primary-text-color)}
@@ -1220,8 +1450,6 @@ class ClimateMatrixCard extends HTMLElement {
       tr.out td:first-child{box-shadow:inset 3px 0 0 ${c.highlight_color}} td:first-child,th:first-child{padding-left:10px}
       tr.focus td,tr.out.focus td{background:color-mix(in srgb, var(--primary-color) 18%, transparent)}
       tr.focus td:first-child{box-shadow:inset 3px 0 0 var(--primary-color)}
-      .mark{pointer-events:none} svg text.mark-lbl{font-size:11px;fill:var(--secondary-text-color);pointer-events:none}
-      .zoomed .trail{stroke-opacity:calc(var(--o) * 1.2 + .25)}
       .anim{pointer-events:none}
       @keyframes cm-in{from{opacity:0}}
       .enter-in .lbl,.enter-in .lead,.enter-out .lbl,.enter-out .lead{animation:cm-in .3s ease-out backwards}

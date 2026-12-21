@@ -10,7 +10,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Sorts by any column: click a header for ascending, again for descending, and again for your original order
 - Links the chart and table: hover over a dot, label or row to light up all three
 - Zooms in on one room when you click it
-- Looks back in time: see every room at a past moment, or replay a time range as trails
+- Looks back in time: see every room at a past moment, or replay a time range as trails, and save the replay as a video
 - Compares with an earlier day, drawing where each room was then as a faint ghost
 - Works out how fast each room heats (or cools) while the system runs, and drifts while it's off
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover, with a glow wherever the heat, AC or fan was running
@@ -32,6 +32,8 @@ Click the clock in the top corner to open the history picker:
 
 - **Moment** shows every room as it was at a past time. Pick a day and drag the slider to scrub through it; the chart, table and setpoint lines follow.
 - **Range** shows a stretch of time. Pick a preset (6 h, 12 h, 24 h, 3 d or 7 d) or set your own start and end. Each dot sits at the end of the range, and its trail covers the whole range. Press ▶ under the chart to play the range back: the dots move through it, the trails grow behind them, and the table, setpoint lines and heating glow follow along. Drag the bar to jump to any point.
+
+  To save the playback as a video, press the download button at the end of the bar. The card plays the range frame by frame and saves an MP4 at 1920×1080. The video shows the chart as it looks right then, zoomed in or comparing included, with a header showing the time and whether the heat, AC or fan is running. On an iPad or phone, tap **Save video** when it's ready to open the share sheet. Browsers that can't encode MP4 directly record it in real time instead.
 
 While you're looking at the past, the header shows the time you picked. Click it to change it, or click its ✕ (or **Back to live** in the picker) to return to live readings. Zooming works the same way, with markers at clock times instead of minutes ago.
 
