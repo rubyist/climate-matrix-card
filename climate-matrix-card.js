@@ -116,6 +116,14 @@ function valueAt(hist, at) {
   const [t0, v0] = hist[i], next = hist[i + 1];
   return next ? v0 + (next[1] - v0) * (at - t0) / (next[0] - t0) : v0;
 }
+// hvac_action values that tint a trail, and the color option they take (heat_color, ...).
+const KIND = { heating: 'heat', preheating: 'heat', cooling: 'cool', fan: 'fan' };
+// A thermostat's compressed history ({ s, a, lu }, attributes only when they change) as
+// [[ms, hvac_action], ...].
+function actsOf(list) {
+  let a = {};
+  return (list || []).map(e => [e.lu * 1000, (a = e.a || a).hvac_action ?? null]);
+}
 // Index of the last entry at or before `at` in a list sorted by time ([[ms, ...], ...]), or -1.
 function indexAt(list, at) {
   let lo = 0, hi = list.length - 1, i = -1;
@@ -155,9 +163,10 @@ class ClimateMatrixCard extends HTMLElement {
     if (c.table != null && typeof c.table !== 'boolean') throw new Error('table: must be true or false');
     this._showTable = c.table !== false;
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
-               heat_color: '#e5534b', cool_color: '#4a90e2', ...c };
+               heat_color: '#e5534b', cool_color: '#4a90e2', fan_color: '#9e9e9e', ...c };
     this._k = null;                       // config changed: force a redraw
     this._hist = new Map();               // entity -> [[ms, value], ...] for the trails
+    this._acts = [];                      // thermostat's [[ms, hvac_action], ...], for the trails
     this._histLoaded = false; this._histDone = false; this._histReady = null;
     clearTimeout(this._prefetch); this._prefetch = null;
     this._spots = new Map();
@@ -202,6 +211,7 @@ class ClimateMatrixCard extends HTMLElement {
   }
   _mode() { return this._isRange() ? 'on' : this._trailMode; }
   _src() { return this._when ? this._past?.hist || new Map() : this._hist; }
+  _actSrc() { return this._when ? this._past?.acts || [] : this._acts; }
   _stopAnim() {
     cancelAnimationFrame(this._anim); clearTimeout(this._animGuard);
     this._anim = null; this._curView = null;
@@ -300,6 +310,12 @@ class ClimateMatrixCard extends HTMLElement {
     for (const { r, path, trail, sweep, zoomed } of rooms) {
       const a = lerp(trail[0], trail[1], e), z = lerp(zoomed[0], zoomed[1], e), col = r.color || 'var(--primary-color)';
       if (a < 0.01) continue;
+      for (const { kind, pts } of this._runs(sweep ? path.filter(p => p[2] <= e) : path)) {
+        if (pts.length < 2) continue;
+        const age = pts.reduce((n, p) => n + p[2], 0) / pts.length, o = this._fade(age);
+        g += `<polyline points="${pts.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" stroke="${c[kind + '_color']}"
+          stroke-width="${(6 + 2.6 * age).toFixed(2)}" class="act" style="stroke-opacity:${(lerp(o * .7, Math.min(.7, o * .7 + .25), z) * a).toFixed(3)}"/>`;
+      }
       for (let i = 1; i < path.length; i++) {
         const [t1, h1, a1] = path[i - 1], [t2, h2, a2] = path[i], age = (a1 + a2) / 2;
         if (sweep && a2 > e) break;      // drawn so far: from the oldest end up to the move's progress
@@ -331,10 +347,15 @@ class ClimateMatrixCard extends HTMLElement {
   async _fetchHistory(h) {
     const ids = [...new Set(this.c.rooms.flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
     if (!h.callWS || !ids.length) return;
+    const q = { type: 'history/history_during_period', significant_changes_only: false,
+                start_time: new Date(Date.now() - this._trailMins * 60000).toISOString() };
     try {
-      const res = await h.callWS({ type: 'history/history_during_period', entity_ids: ids,
-        start_time: new Date(Date.now() - this._trailMins * 60000).toISOString(),
-        minimal_response: true, no_attributes: true, significant_changes_only: false });
+      const [res, tres] = await Promise.all([
+        h.callWS({ ...q, entity_ids: ids, minimal_response: true, no_attributes: true }),
+        // The thermostat with its attributes, for when it was heating or cooling.
+        this.c.thermostat ? h.callWS({ ...q, entity_ids: [this.c.thermostat] }).catch(() => ({})) : {}]);
+      const past = actsOf(tres?.[this.c.thermostat]);
+      this._acts = [...past, ...this._acts.filter(([t]) => t > (past.at(-1)?.[0] ?? 0))];
       for (const [id, list] of Object.entries(res || {})) {
         const past = list.map(e => [e.lu * 1000, parseFloat(e.s)]).filter(([, v]) => !isNaN(v));
         const live = (this._hist.get(id) || []).filter(([t]) => t > (past.at(-1)?.[0] ?? 0));
@@ -353,6 +374,12 @@ class ClimateMatrixCard extends HTMLElement {
       if (!list.length || at > list.at(-1)[0]) list.push([at, v]);
       while (list.length > 2 && list[1][0] < cutoff) list.shift();
       this._hist.set(id, list);
+    }
+    const s = h.states[this.c.thermostat];
+    if (s) {
+      const act = s.attributes?.hvac_action ?? null, at = Date.parse(s.last_updated) || Date.now(), list = this._acts;
+      if (!list.length || (at > list.at(-1)[0] && act !== list.at(-1)[1])) list.push([at, act]);
+      while (list.length > 2 && list[1][0] < cutoff) list.shift();
     }
   }
   // ---- the past -------------------------------------------------------------
@@ -394,6 +421,7 @@ class ClimateMatrixCard extends HTMLElement {
         out.hist.set(id, list.map(e => [e.lu * 1000, parseFloat(e.s)]).filter(([, v]) => !isNaN(v)));
       let a = {};
       out.therm = (tres?.[c.thermostat] || []).map(e => [e.lu * 1000, { state: e.s, attributes: a = e.a || a }]);
+      out.acts = out.therm.map(([t, st]) => [t, st.attributes.hvac_action ?? null]);
     } catch (e) { /* no history access: nothing to show */ }
     return out;
   }
@@ -592,12 +620,26 @@ class ClimateMatrixCard extends HTMLElement {
   _path(r, mins, now) {
     const src = this._src(), th = src.get(r.temperature), hh = src.get(r.humidity), path = [];
     if (!th || !hh || !mins) return path;
+    const acts = this._actSrc(), act = at => KIND[acts[indexAt(acts, at)]?.[1]] || null;
     for (let i = mins, step = Math.max(1, Math.ceil(mins / 300)); i > 0; i -= step) {
       const at = now - i * 60000, t = valueAt(th, at), rh = valueAt(hh, at);
-      if (t !== undefined && rh !== undefined) path.push([convert(t, r.tUnit, this._unitKey), rh, 1 - i / mins]);
+      if (t !== undefined && rh !== undefined) path.push([convert(t, r.tUnit, this._unitKey), rh, 1 - i / mins, act(at)]);
     }
-    if (path.length) path.push([r.t, r.rh, 1]);   // always end at the dot
+    if (path.length) path.push([r.t, r.rh, 1, act(now)]);   // always end at the dot
     return path;
+  }
+  // Stretches of a trail while the system ran: [{ kind, pts }], each a polyline so its glow is
+  // even (overlapping round-capped segments would bead). A segment counts from its start point.
+  _runs(path) {
+    const runs = [];
+    let cur = null;
+    for (let i = 1; i < path.length; i++) {
+      const k = path[i - 1][3];
+      if (!k) { cur = null; continue; }
+      if (!cur || cur.kind !== k) runs.push(cur = { kind: k, pts: [path[i - 1]] });
+      cur.pts.push(path[i]);
+    }
+    return runs;
   }
   // A trail's opacity by age (0 oldest, 1 newest). A range keeps its oldest end visible.
   _fade(age) { return (this._isRange() ? 0.16 : 0.08) + (this._isRange() ? 0.47 : 0.55) * age * age; }
@@ -710,8 +752,13 @@ class ClimateMatrixCard extends HTMLElement {
 
     // Readings beyond the axis range fall off the chart, so they take no part in label layout.
     // Trails fade and thin with age, and are clipped to the plot area.
-    const trails = [];
+    const trails = [], glows = [];
     for (const [r, data] of paths) {
+      for (const { kind, pts } of this._runs(data)) {
+        const a = pts.reduce((n, p) => n + p[2], 0) / pts.length;
+        glows.push(`<polyline points="${pts.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" stroke="${c[kind + '_color']}"
+          stroke-width="${(6 + 2.6 * a).toFixed(2)}" style="--o:${this._fade(a).toFixed(3)}" class="act" data-room="${esc(r.temperature)}"/>`);
+      }
       const path = data.map(([t, rh, a]) => [X(t), Y(rh), a]), col = r.color || 'var(--primary-color)';
       for (let i = 1; i < path.length; i++) {
         const [x1, y1, a1] = path[i - 1], [x2, y2, a2] = path[i];
@@ -721,7 +768,7 @@ class ClimateMatrixCard extends HTMLElement {
           style="--o:${this._fade(a).toFixed(3)}" class="trail" data-room="${esc(r.temperature)}"/>`);
       }
     }
-    g += `<g clip-path="url(#plot)">${trails.join('')}</g>`;
+    g += `<g clip-path="url(#plot)">${glows.join('')}${trails.join('')}</g>`;
 
     const pts = shown.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
       .map(r => ({ key: r.temperature, name: r.name, x: X(r.t), y: Y(r.rh), w: this._textWidth(r.name), col: r.color || 'var(--primary-color)' }));
@@ -787,6 +834,9 @@ class ClimateMatrixCard extends HTMLElement {
       .setpoint{stroke-width:1.5;stroke-dasharray:5 4;stroke-opacity:.6} .setpoint.on{stroke-dasharray:none;stroke-opacity:1}
       .trail{stroke-linecap:round;stroke-opacity:var(--o);pointer-events:none;transition:stroke-opacity .15s} .trail.hot{stroke-opacity:calc(var(--o) * 1.6 + .1)}
       .trail-hover .trail:not(.hot){stroke-opacity:0}
+      .act{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:calc(var(--o) * .7);pointer-events:none;transition:stroke-opacity .15s}
+      .act.hot{stroke-opacity:calc(var(--o) * .9 + .1)} .zoomed .act{stroke-opacity:min(.7, calc(var(--o) * .7 + .25))}
+      .trail-hover .act:not(.hot){stroke-opacity:0}
       .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}
