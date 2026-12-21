@@ -11,6 +11,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Links the chart and table: hover over a dot, label or row to light up all three
 - Zooms in on one room when you click it
 - Looks back in time: see every room at a past moment, or replay a time range as trails
+- Compares with an earlier day, drawing where each room was then as a faint ghost
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover, with a glow wherever the heat, AC or fan was running
 - Shows your thermostat's heat and cool setpoints as red and blue lines, and how far each room is from the thermostat's own reading
 - Calculates the dew point, shown in red above 60 °F (15.6 °C)
@@ -34,6 +35,8 @@ Click the clock in the top corner to open the history picker:
 While you're looking at the past, the header shows the time you picked. Click it to change it, or click its ✕ (or **Back to live** in the picker) to return to live readings. Zooming works the same way, with markers at clock times instead of minutes ago.
 
 ![A 10-hour range overnight](images/history.png)
+
+**Compare with earlier** is at the bottom of the picker. Pick 1, 2, 3 or 7 days, and the chart adds a ghost for each room: a hollow dot where it was that many days earlier, its trail dashed behind it, and a dotted link to where it is now. It works live, for a moment, or for a range. For example, open last night's range and compare it with 1 day earlier to see whether a change made a difference. The table shows how far each reading has moved since then, in small print next to it. The header shows "vs −1 day" while comparing; click its ✕ to stop.
 
 History comes from Home Assistant's recorder, so you can look back as far as it keeps data (10 days by default).
 

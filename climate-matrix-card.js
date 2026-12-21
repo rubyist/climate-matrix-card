@@ -136,6 +136,7 @@ const localDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pa
 const localStamp = ms => { const d = new Date(ms); return `${localDay(ms)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 const midnight = ms => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const CLOCK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+const CMP = [[0, 'Off'], [1, '1 d'], [2, '2 d'], [3, '3 d'], [7, '7 d']];
 const PRESETS = [[360, '6 h'], [720, '12 h'], [1440, '24 h'], [4320, '3 d'], [10080, '7 d']];
 
 // Chart geometry, in SVG units.
@@ -173,10 +174,12 @@ class ClimateMatrixCard extends HTMLElement {
     this._sort = this._sort || { col: null, dir: 1 };
     this._when = null;                    // null: live; { at } a moment; { from, to } a range (ms)
     this._past = null; this._pastJob = null; this._pop = null;
+    this._cmp = 0; this._ghost = null; this._ghostJob = null;   // compare: days earlier, and its history
     if (!this.shadowRoot) {
       this.attachShadow({ mode: 'open' });
       this.shadowRoot.addEventListener('click', e => {
         if (e.target.closest('[data-live]')) { this._closePop(); return this._setWhen(null); }
+        if (e.target.closest('[data-uncmp]')) { this._closePop(); return this._setCompare(0); }
         if (e.target.closest('[data-pop]')) return this._pop ? this._closePop() : this._openPop();
         if (e.target.closest('.pop')) return this._popClick(e);
         if (this._pop) return this._closePop();   // a click elsewhere just closes the popover
@@ -254,11 +257,12 @@ class ClimateMatrixCard extends HTMLElement {
     // Each room's dot and trail visibility before (0) and after (1), and how zoomed-in its
     // trail looks (zoomed trails are brighter). A trail that wasn't showing draws itself in,
     // oldest end first, during the move; one that was showing just stays.
+    const ghostSrc = this._cmp ? this._ghostData() : null;
     const rooms = this._rows.filter(r => !r.tableOnly || r.temperature === room || r.temperature === prev).map(r => {
       const k = r.temperature;
       const sweep = k === room && !(!prev && shows(r));
       const trail = k === room ? [1, 1] : k === prev ? [1, room ? 0 : shows(r)] : [prev ? 0 : shows(r), room ? 0 : shows(r)];
-      return { r, path: this._path(r, span, now), sweep, trail,
+      return { r, path: this._path(r, span, now), ghost: ghostSrc ? this._path(r, span, now, ghostSrc) : [], sweep, trail,
                dot: [k === prev || !prev && here(r) ? 1 : 0, k === room || !room && here(r) ? 1 : 0],
                zoomed: [k === prev ? 1 : 0, k === room ? 1 : 0] };
     });
@@ -307,6 +311,14 @@ class ClimateMatrixCard extends HTMLElement {
     if (za > 0.01) g += `<text x="${X(z.t[1]) - 6}" y="${Y(z.h[1]) + 16}" text-anchor="end" fill="${c.zone_color}" opacity="${za}">comfort zone</text>`;
     for (const p of this._setpointList)
       g += `<line x1="${X(p.t)}" x2="${X(p.t)}" y1="${M.t}" y2="${H - M.b}" stroke="${c[p.kind + '_color']}" class="setpoint ${p.kind} ${p.on ? 'on' : ''}"/>`;
+    for (const { r, ghost, dot } of rooms) {   // ghosts come and go with their room's dot
+      const a = lerp(dot[0], dot[1], e), col = r.color || 'var(--primary-color)';
+      if (a < 0.01 || !ghost.length) continue;
+      const end = ghost.at(-1);
+      g += `<line x1="${X(end[0])}" y1="${Y(end[1])}" x2="${X(r.t)}" y2="${Y(r.rh)}" stroke="${col}" class="ghost-link" opacity="${a.toFixed(3)}"/>`;
+      if (ghost.length > 1) g += `<polyline points="${ghost.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" stroke="${col}" class="ghost" opacity="${a.toFixed(3)}"/>`;
+      g += `<circle cx="${X(end[0])}" cy="${Y(end[1])}" r="4" stroke="${col}" class="ghost-dot" opacity="${a.toFixed(3)}"/>`;
+    }
     for (const { r, path, trail, sweep, zoomed } of rooms) {
       const a = lerp(trail[0], trail[1], e), z = lerp(zoomed[0], zoomed[1], e), col = r.color || 'var(--primary-color)';
       if (a < 0.01) continue;
@@ -390,6 +402,31 @@ class ClimateMatrixCard extends HTMLElement {
     this._k = null;
     this._update();
   }
+  // Compare with the same view `days` earlier (0: off).
+  _setCompare(days) {
+    this._cmp = days;
+    this._k = null;
+    this._update();
+    this._renderPop();
+  }
+  // The history behind the comparison's ghost trails, or null while it loads (or when off).
+  // Live, it loads a few hours ahead, so the ghosts can follow the clock without refetching.
+  _ghostData() {
+    if (!this._cmp) return null;
+    const off = this._cmp * 86400000, w = this._when, mins = this._trailMins;
+    const need = this._isRange() ? [w.from - off, w.to - off] : [this._now() - off - mins * 60000, this._now() - off];
+    const covers = p => p && p.off === off && p.from <= need[0] && p.to >= need[1];
+    if (covers(this._ghost)) return this._ghost;
+    if (covers(this._ghostJob)) return null;
+    const end = Math.min(Date.now(), need[1] + (this._isRange() ? 0 : w ? 86400000 : 6 * 3600000));
+    const from = w && !this._isRange() ? Math.min(need[0], midnight(need[1]) - mins * 60000) : need[0];
+    const job = this._ghostJob = { off, from, to: end };
+    this._fetchPast(from, end).then(p => {
+      if (this._ghostJob !== job) return;
+      this._ghostJob = null; this._ghost = { ...p, off }; this._k = null; this._update();
+    });
+    return null;
+  }
   // History covering what the chart shows in the past, or null while it loads. A moment loads
   // its whole day at once, so scrubbing through the day doesn't wait on the server.
   _pastData() {
@@ -468,6 +505,8 @@ class ClimateMatrixCard extends HTMLElement {
           `<button data-preset="${m}" class="${span === m && now - to < 120000 ? 'on' : ''}">${l}</button>`).join('')}</div>
         <label>From <input type="datetime-local" data-k="from" value="${localStamp(from)}" max="${localStamp(now)}"></label>
         <label>To <input type="datetime-local" data-k="to" value="${localStamp(to)}" max="${localStamp(now)}"></label>`}
+      <div class="sub">Compare with earlier</div>
+      <div class="presets">${CMP.map(([d, l]) => `<button data-cmp="${d}" class="${this._cmp === d ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${w ? '<button class="live" data-live>Back to live</button>' : ''}`;
     el.hidden = false;
   }
@@ -479,6 +518,8 @@ class ClimateMatrixCard extends HTMLElement {
   _popClick(e) {
     const tab = e.target.closest('[data-tab]')?.dataset.tab;
     if (tab) { this._pop.tab = tab; return this._renderPop(); }
+    const cmp = e.target.closest('[data-cmp]')?.dataset.cmp;
+    if (cmp != null) return this._setCompare(+cmp);
     const m = +e.target.closest('[data-preset]')?.dataset.preset;
     if (m) { const now = Date.now(); this._setWhen({ from: now - m * 60000, to: now }); this._renderPop(); }
   }
@@ -545,7 +586,13 @@ class ClimateMatrixCard extends HTMLElement {
     const tt = convert(parseFloat(therm?.attributes?.current_temperature),
       unitOf(h.config?.unit_system?.temperature) || unit, unit);
     for (const r of rows) r.dt = r.t - tt;
-    const key = JSON.stringify([unit, this._when, setpoints, tt, rows.map(r => [r.name, r.t, r.rh])]);
+    const ghost = this._ghostData();
+    // Comparing: each room's readings at the time compared, for the table's changes.
+    if (ghost) for (const r of rows) {
+      const at = this._now() - ghost.off, tv = valueAt(ghost.hist.get(r.temperature) || [], at), rh = valueAt(ghost.hist.get(r.humidity) || [], at);
+      if (tv !== undefined && rh !== undefined) { const t = convert(tv, r.tUnit, unit); r.then = { t, rh, dp: dew(t, rh, unit) }; }
+    }
+    const key = JSON.stringify([unit, this._when, this._cmp, !!ghost, setpoints, tt, rows.map(r => [r.name, r.t, r.rh])]);
     if (key === this._k) return;          // only redraw when a reading changes
     this._k = key;
     this._rows = rows;
@@ -605,27 +652,37 @@ class ClimateMatrixCard extends HTMLElement {
     const far = this._unitKey === 'C' ? 1 : 2;
     const delta = r => `<td class="dt" style="${Math.abs(r.dt) >= far ? `color:${r.dt > 0 ? this.c.heat_color : this.c.cool_color}` : ''}">${
       Math.abs(r.dt) < 0.05 ? '0.0' : (r.dt > 0 ? '+' : '−') + Math.abs(r.dt).toFixed(1)}°</td>`;
+    // Comparing: how far each reading moved since the time compared, in small print.
+    const chg = (r, k) => {
+      if (!r.then) return '';
+      const d = r[k] - r.then[k];
+      return `<span class="chg">${Math.abs(d) < 0.05 ? '±0' : (d > 0 ? '+' : '−') + Math.abs(d).toFixed(1)}</span>`;
+    };
     root.innerHTML = `<thead><tr>${cols.map(([k, label]) => {
       const on = s.col === k;
       return `<th aria-sort="${on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-col="${k}" class="${on ? 'on' : ''}">${label}<span class="arr">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></button></th>`;
     }).join('')}</tr></thead><tbody>
-      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} zoomable" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°</td>${this._hasDelta ? delta(r) : ''}<td>${r.rh.toFixed(1)}%</td>
-        <td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°</td></tr>`).join('')}${
+      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} zoomable" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°${chg(r, 't')}</td>${this._hasDelta ? delta(r) : ''}<td>${r.rh.toFixed(1)}%${chg(r, 'rh')}</td>
+        <td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°${chg(r, 'dp')}</td></tr>`).join('')}${
       !this._rows.length && this._when ? `<tr class="empty"><td colspan="${cols.length}">No readings recorded at this time</td></tr>` : ''}</tbody>`;
     if (focusCol) root.querySelector(`button[data-col="${focusCol}"]`)?.focus();
     if (this._hot) this._hover(this._hot);   // keep the glow when a reading updates mid-hover
   }
   // A room's trail over the `mins` minutes up to `now`: [[t, rh, age 0..1], ...]. Sampled every
   // minute, or more sparsely for long ranges, so a week is still a few hundred segments.
-  _path(r, mins, now) {
-    const src = this._src(), th = src.get(r.temperature), hh = src.get(r.humidity), path = [];
+  _path(r, mins, now, ghost) {
+    const src = ghost ? ghost.hist : this._src(), th = src.get(r.temperature), hh = src.get(r.humidity), path = [];
     if (!th || !hh || !mins) return path;
-    const acts = this._actSrc(), act = at => KIND[acts[indexAt(acts, at)]?.[1]] || null;
+    if (ghost) now -= ghost.off;
+    const acts = ghost ? [] : this._actSrc(), act = at => KIND[acts[indexAt(acts, at)]?.[1]] || null;
     for (let i = mins, step = Math.max(1, Math.ceil(mins / 300)); i > 0; i -= step) {
       const at = now - i * 60000, t = valueAt(th, at), rh = valueAt(hh, at);
       if (t !== undefined && rh !== undefined) path.push([convert(t, r.tUnit, this._unitKey), rh, 1 - i / mins, act(at)]);
     }
-    if (path.length) path.push([r.t, r.rh, 1, act(now)]);   // always end at the dot
+    if (ghost) {                          // a ghost ends where the room was at the time compared
+      const t = valueAt(th, now), rh = valueAt(hh, now);
+      if (t !== undefined && rh !== undefined) path.push([convert(t, r.tUnit, this._unitKey), rh, 1, null]);
+    } else if (path.length) path.push([r.t, r.rh, 1, act(now)]);   // always end at the dot
     return path;
   }
   // Stretches of a trail while the system ran: [{ kind, pts }], each a polyline so its glow is
@@ -654,20 +711,24 @@ class ClimateMatrixCard extends HTMLElement {
     const shown = focus ? [focus] : fit, mins = this._span(!!focus);
     const paths = new Map();
     for (const r of shown) { const p = this._path(r, mins, now); if (p.length) paths.set(r, p); }
+    // Comparing: each room's ghost trail, the same stretch of time some days earlier.
+    const g = this._cmp ? this._ghostData() : null, ghosts = new Map();
+    if (g) for (const r of shown) { const p = this._path(r, mins, now, g); if (p.length) ghosts.set(r, p); }
     let tx, hy;
     if (focus) {
-      const path = paths.get(focus) || [[focus.t, focus.rh]];
+      const path = [...(paths.get(focus) || [[focus.t, focus.rh]]), ...(ghosts.get(focus) || [])];
       tx = zoomAxis(path.map(p => p[0]), this._unitKey === 'F' ? 2 : 1);
       hy = zoomAxis(path.map(p => p[1]), 4);
     } else {
       const sp = this._setpointList.map(p => p.t), zt = this._zone.t;
       // A range fits its trails too: where the rooms went is the point of looking at one.
       const pts = fit.map(r => [r.t, r.rh]);
-      if (this._isRange()) for (const p of paths.values()) pts.push(...p);
+      if (this._isRange()) for (const p of [...paths.values(), ...ghosts.values()]) pts.push(...p);
+      else for (const p of ghosts.values()) pts.push(p.at(-1));   // where each ghost ends
       tx = axis(pts.map(p => p[0]), [Math.min(zt[0], ...sp), Math.max(zt[1], ...sp)], this._unit.pad, this._unit.snap, c.t_min, c.t_max);
       hy = axis(pts.map(p => Math.min(98, Math.max(2, p[1]))), this._zone.h, 2, 5, c.h_min, c.h_max);
     }
-    return { now, fit, focus, shown, mins, paths, tx, hy };
+    return { now, fit, focus, shown, mins, paths, ghosts, tx, hy };
   }
   // A zoomed-in room's markers every 15 minutes (or wider, for long trails), so you can tell
   // which way it moved: [{ t, rh, text, col, label: [dx, dy] offset of its text, or null }].
@@ -720,6 +781,7 @@ class ClimateMatrixCard extends HTMLElement {
   _header(L) {
     const w = this._when, f = L.focus, open = this._pop ? 'true' : 'false';
     let right = f ? `<button class="zoom" data-zoomout>${esc(f.name)}${w ? '' : ` · last ${L.mins} min`} ✕</button>` : '';
+    if (this._cmp) right += `<span class="cmp"><button data-pop aria-label="Change comparison" title="Compared with ${this._cmp} ${this._cmp === 1 ? 'day' : 'days'} earlier">vs −${this._cmp} ${this._cmp === 1 ? 'day' : 'days'}${this._ghostJob ? ' …' : ''}</button><button data-uncmp aria-label="Stop comparing">✕</button></span>`;
     right += w
       ? `<span class="when"><button data-pop aria-expanded="${open}" aria-label="Change time">${CLOCK}${esc(this._whenLabel())}${this._pastJob ? ' …' : ''}</button><button data-live aria-label="Back to live">✕</button></span>`
       : `<button class="clock" data-pop aria-expanded="${open}" aria-label="Look back in time" title="Look back in time">${CLOCK}</button>`;
@@ -752,7 +814,15 @@ class ClimateMatrixCard extends HTMLElement {
 
     // Readings beyond the axis range fall off the chart, so they take no part in label layout.
     // Trails fade and thin with age, and are clipped to the plot area.
-    const trails = [], glows = [];
+    const trails = [], glows = [], ghosts = [];
+    for (const [r, data] of L.ghosts) {
+      const col = r.color || 'var(--primary-color)', end = data.at(-1), key = esc(r.temperature);
+      if (data.length > 1) ghosts.push(`<polyline points="${data.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" stroke="${col}" class="ghost" data-room="${key}"/>`);
+      // a faint link from where the room was to where it is, so each ghost finds its room
+      const now = paths.get(r)?.at(-1) || [r.t, r.rh];
+      ghosts.push(`<line x1="${X(end[0])}" y1="${Y(end[1])}" x2="${X(now[0])}" y2="${Y(now[1])}" stroke="${col}" class="ghost-link" data-room="${key}"/>`,
+        `<circle cx="${X(end[0])}" cy="${Y(end[1])}" r="4" stroke="${col}" class="ghost-dot" data-room="${key}"/>`);
+    }
     for (const [r, data] of paths) {
       for (const { kind, pts } of this._runs(data)) {
         const a = pts.reduce((n, p) => n + p[2], 0) / pts.length;
@@ -768,7 +838,7 @@ class ClimateMatrixCard extends HTMLElement {
           style="--o:${this._fade(a).toFixed(3)}" class="trail" data-room="${esc(r.temperature)}"/>`);
       }
     }
-    g += `<g clip-path="url(#plot)">${glows.join('')}${trails.join('')}</g>`;
+    g += `<g clip-path="url(#plot)">${ghosts.join('')}${glows.join('')}${trails.join('')}</g>`;
 
     const pts = shown.filter(r => r.t >= tx.lo && r.t <= tx.hi && r.rh >= hy.lo && r.rh <= hy.hi)
       .map(r => ({ key: r.temperature, name: r.name, x: X(r.t), y: Y(r.rh), w: this._textWidth(r.name), col: r.color || 'var(--primary-color)' }));
@@ -837,6 +907,14 @@ class ClimateMatrixCard extends HTMLElement {
       .act{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:calc(var(--o) * .7);pointer-events:none;transition:stroke-opacity .15s}
       .act.hot{stroke-opacity:calc(var(--o) * .9 + .1)} .zoomed .act{stroke-opacity:min(.7, calc(var(--o) * .7 + .25))}
       .trail-hover .act:not(.hot){stroke-opacity:0}
+      .ghost{fill:none;stroke-width:1.5;stroke-dasharray:3 3;stroke-opacity:.4;stroke-linejoin:round;pointer-events:none;transition:stroke-opacity .15s}
+      .ghost.hot{stroke-opacity:.8} .zoomed .ghost{stroke-opacity:.6} .trail-hover .ghost:not(.hot){stroke-opacity:0}
+      .ghost-link{stroke-width:1;stroke-dasharray:1 3;stroke-linecap:round;stroke-opacity:.45;pointer-events:none} .ghost-link.hot{stroke-opacity:.9}
+      .ghost-dot{fill:var(--card-background-color);stroke-width:1.5;stroke-opacity:.75;pointer-events:none} .ghost-dot.hot{stroke-opacity:1}
+      .right>*{white-space:nowrap} .cmp{display:inline-flex;align-items:center;border-radius:14px;border:1px dashed var(--divider-color);color:var(--secondary-text-color)}
+      .cmp button{all:unset;cursor:pointer;padding:2px 4px 2px 9px} .cmp button[data-uncmp]{padding:2px 9px 2px 4px}
+      .cmp button:hover{color:var(--primary-text-color)} .cmp button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+      .pop .sub{color:var(--secondary-text-color);margin:2px 0 -4px;padding-top:8px;border-top:1px solid var(--divider-color)}
       .lead{pointer-events:none} .lead.hot{stroke-opacity:1;stroke-width:1.5}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}
@@ -845,6 +923,7 @@ class ClimateMatrixCard extends HTMLElement {
       .arr{font-size:9px;margin-left:4px;vertical-align:1px} .arr:empty{display:none}
       tr.out td{background:color-mix(in srgb, ${c.highlight_color} 13%, transparent)}
       tbody td{transition:background-color .15s}
+      .chg{display:inline-block;min-width:3.2em;margin-left:5px;font-size:11px;color:var(--secondary-text-color);font-variant-numeric:tabular-nums}
       tr.hot td{background:color-mix(in srgb, var(--primary-text-color) 9%, transparent)}
       tr.out.hot td{background:color-mix(in srgb, ${c.highlight_color} 28%, transparent)}
       tr.out td:first-child{box-shadow:inset 3px 0 0 ${c.highlight_color}} td:first-child,th:first-child{padding-left:10px}
