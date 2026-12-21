@@ -102,6 +102,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `thermostat` | none | A `climate` entity whose setpoints to show: red for heat and blue for cool. A line is solid while that system is running, and dashed while it's idle. The table also gets a Δ column: each room's temperature minus the thermostat's reading, in the heat or cool color when it's 2 °F (1 °C) or more. |
 | `heat_color` | `'#e5534b'` | Color of the heat setpoint line |
 | `cool_color` | `'#4a90e2'` | Color of the cool setpoint line |
+| `table` | `true` | Set to `false` to show only the chart, for dashboards where the table takes up too much room. `table_only` rooms then don't appear at all. |
 | `trail` | `on` | Each room's trail of recent readings: `on`, `off`, or `hover` to show it only while you hover over the room. Trails come from Home Assistant's history. A zoomed-in room always shows its trail. |
 | `trail_minutes` | `60` | Length of the trails, in minutes, including when zoomed in |
 | `t_min`, `t_max` | automatic | Fixed limits for the temperature axis |

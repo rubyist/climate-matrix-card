@@ -152,6 +152,8 @@ class ClimateMatrixCard extends HTMLElement {
     this._trailMode = tr === true ? 'on' : tr === false ? 'off' : String(tr).toLowerCase();
     if (!['on', 'off', 'hover'].includes(this._trailMode)) throw new Error('trail: must be on, off or hover');
     this._trailMins = Math.max(1, Number(c.trail_minutes ?? 60) || 60);
+    if (c.table != null && typeof c.table !== 'boolean') throw new Error('table: must be true or false');
+    this._showTable = c.table !== false;
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
                heat_color: '#e5534b', cool_color: '#4a90e2', ...c };
     this._k = null;                       // config changed: force a redraw
@@ -569,6 +571,7 @@ class ClimateMatrixCard extends HTMLElement {
   _renderTable(focusCol) {
     const s = this._sort;
     const root = this.shadowRoot.querySelector('table');
+    if (!root) return;
     const cols = COLS.filter(([k]) => k !== 'dt' || this._hasDelta);
     // Rooms 2 °F (1 °C) or more off the thermostat get the heat or cool color.
     const far = this._unitKey === 'C' ? 1 : 2;
@@ -803,7 +806,7 @@ class ClimateMatrixCard extends HTMLElement {
       @keyframes cm-in{from{opacity:0}}
       .enter-in .lbl,.enter-in .lead,.enter-out .lbl,.enter-out .lead{animation:cm-in .3s ease-out backwards}
       .warn{color:var(--error-color)}</style>
-      <ha-card><h2></h2><svg class="chart" viewBox="0 0 ${W} ${H}"></svg><table></table><div class="pop" role="dialog" aria-label="Time" hidden></div></ha-card>`;
+      <ha-card><h2></h2><svg class="chart" viewBox="0 0 ${W} ${H}"></svg>${this._showTable ? '<table></table>' : ''}<div class="pop" role="dialog" aria-label="Time" hidden></div></ha-card>`;
       this._skel = this.c;
     }
     const root = this.shadowRoot;
@@ -813,7 +816,7 @@ class ClimateMatrixCard extends HTMLElement {
     svg.innerHTML = g;
     this._renderTable(focusCol);
   }
-  getCardSize() { return 8; }
+  getCardSize() { return this._showTable ? 8 : 5; }
   // Starter config for the card picker: devices that report both temperature and humidity.
   static getStubConfig(hass) {
     const devices = {};
