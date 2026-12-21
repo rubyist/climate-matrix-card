@@ -33,6 +33,8 @@ Click the clock in the top corner to open the history picker:
 
 While you're looking at the past, the header shows the time you picked. Click it to change it, or click its ✕ (or **Back to live** in the picker) to return to live readings. Zooming works the same way, with markers at clock times instead of minutes ago.
 
+![A 10-hour range overnight](images/history.png)
+
 History comes from Home Assistant's recorder, so you can look back as far as it keeps data (10 days by default).
 
 ## Install
