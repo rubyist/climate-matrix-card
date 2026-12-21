@@ -10,6 +10,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Sorts by any column: click a header for ascending, again for descending, and again for your original order
 - Links the chart and table: hover over a dot, label or row to light up all three
 - Zooms in on one room when you click it
+- Shows only the rooms you pick, one by one or as groups you define, remembered on each device
 - Looks back in time: see every room at a past moment, or replay a time range as trails, and save the replay as a video
 - Compares with an earlier day, drawing where each room was then as a faint ghost
 - Works out how fast each room heats (or cools) while the system runs, and drifts while it's off
@@ -128,6 +129,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `fan_color` | `'#9e9e9e'` | Color of the trail glow while only the fan runs |
 | `table` | `true` | Set to `false` to show only the chart, for dashboards where the table takes up too much room. `table_only` rooms then don't appear at all. |
 | `dew_lines` | `true` | Set to `false` to hide the dew point curves on the chart |
+| `groups` | none | Named sets of rooms to pick from the filter menu in one tap, by room name. See [Showing only some rooms](#showing-only-some-rooms). |
 | `playback_speed` | `1` | How fast a range plays back, and how long its exported video runs. At `1` a range plays at about a second per hour, between 8 and 30 seconds in all. `0.5` plays at half speed (twice as long) and `2` at double speed |
 | `trail` | `on` | Each room's trail of recent readings: `on`, `off`, or `hover` to show it only while you hover over the room. Trails come from Home Assistant's history. A zoomed-in room always shows its trail. |
 | `trail_minutes` | `60` | Length of the trails, in minutes, including when zoomed in |
@@ -163,6 +165,23 @@ highlight_color: var(--warning-color)
 rooms:
   # ...
 ```
+
+## Showing only some rooms
+
+Click the filter button in the top corner to pick which rooms the card shows. Rooms you uncheck leave both the chart and the table, and the chart's axes refit to the rooms that are left. The header then shows what you picked: a group's name, a room's name, or something like "3 of 12 rooms". Click its ✕ to show every room again.
+
+The filter is saved in the browser, so each device keeps its own. A wall tablet can show just the bedrooms while your desktop shows the whole house.
+
+To switch between sets of rooms in one tap, define them as `groups`, using the rooms' names:
+
+```yaml
+groups:
+  Bedrooms: [Master Bedroom, Bedroom 1, Bedroom 2]
+  Living areas: [Living Room, Living Room Far, Kitchen]
+  Outside the house: [Crawlspace, Workshop, Patio]
+```
+
+Each group appears as a button at the top of the filter menu, along with **All**.
 
 ## Reading the table
 

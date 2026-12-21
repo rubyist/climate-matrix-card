@@ -60,13 +60,17 @@ function candidates(p) {
   return out;
 }
 
-// points: [{key, x, y, w}]; prev: Map of key -> last candidate id, so that
-// labels don't hop around when a reading moves slightly.
+// points: [{key, x, y, w}]; prev: Map of key -> where its label sat last time ({ id, dx, dy }:
+// the spot, and the label's center relative to its dot). Labels hold their place: a spot costs
+// more the further it is from the last one, the search starts from the last layout, and a label
+// moves only for a clearly better spot. So noisy readings don't flip labels back and forth.
+const STICK = 1.5, MARGIN = 25;
 function placeLabels(points, bounds, blocked, prev) {
   const dots = points.map(p => ({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 }));
   const cands = points.map((p, i) => candidates(p).map(c => {
-    const b = c.box;
-    let cost = c.base - (prev.get(p.key) === c.id ? 6 : 0);
+    const b = c.box, was = prev.get(p.key);
+    let cost = c.base;
+    if (was) cost += Math.hypot((b.x0 + b.x1) / 2 - p.x - was.dx, (b.y0 + b.y1) / 2 - p.y - was.dy) * STICK;
     if (b.x0 < bounds.x0 || b.x1 > bounds.x1 || b.y0 < bounds.y0 || b.y1 > bounds.y1) cost += 5000;
     for (const o of blocked) cost += overlap(b, o) * 3 + (segHitsBox(c.line, o) ? 40 : 0);
     dots.forEach((d, j) => { if (j !== i) cost += overlap(b, d) * 4 + (segHitsBox(c.line, d) ? 30 : 0); });
@@ -74,21 +78,28 @@ function placeLabels(points, bounds, blocked, prev) {
   }));
   const pair = (a, b) => overlap(a.box, b.box) * 5 + (crosses(a.line, b.line) ? 80 : 0) +
     (segHitsBox(a.line, b.box) ? 80 : 0) + (segHitsBox(b.line, a.box) ? 80 : 0);
-  const pick = points.map(() => null);
+  const total = (i, c) => { let cost = c.cost; for (let j = 0; j < pick.length; j++) if (j !== i && pick[j]) cost += pair(c, pick[j]); return cost; };
+  const pick = points.map((p, i) => cands[i].find(c => c.id === prev.get(p.key)?.id) || null);
   for (let pass = 0; pass < 12; pass++) { // settle each label against the others until stable
     let changed = false;
     cands.forEach((cs, i) => {
-      let best = null, bestCost = Infinity;
+      // Holding on only counts while the label is clear of the others.
+      const cur = pick[i] ? total(i, pick[i]) : Infinity;
+      const clear = pick[i] && pick.every((o, j) => j === i || !o || overlap(pick[i].box, o.box) === 0);
+      let best = null, bestCost = cur - (clear ? MARGIN : 0);
       for (const c of cs) {
         let cost = c.cost;
         for (let j = 0; j < pick.length && cost < bestCost; j++) if (j !== i && pick[j]) cost += pair(c, pick[j]);
         if (cost < bestCost) { best = c; bestCost = cost; }
       }
-      if (best !== pick[i]) { pick[i] = best; changed = true; }
+      if (best && best !== pick[i]) { pick[i] = best; changed = true; }
     });
     if (!changed) break;
   }
-  points.forEach((p, i) => prev.set(p.key, pick[i].id));
+  points.forEach((p, i) => {
+    const b = pick[i].box;
+    prev.set(p.key, { id: pick[i].id, dx: (b.x0 + b.x1) / 2 - p.x, dy: (b.y0 + b.y1) / 2 - p.y });
+  });
   return pick;
 }
 
@@ -205,6 +216,7 @@ const CLOCK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" strok
 const PLAY = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6.5" y="5.5" width="4" height="13" rx="1"/><rect x="13.5" y="5.5" width="4" height="13" rx="1"/></svg>';
 const FILM = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/></svg>';
+const FUNNEL = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l-6 7.5V18l-4 2v-7.5z"/></svg>';
 const CMP = [[0, 'Off'], [1, '1 d'], [2, '2 d'], [3, '3 d'], [7, '7 d']];
 const PRESETS = [[360, '6 h'], [720, '12 h'], [1440, '24 h'], [4320, '3 d'], [10080, '7 d']];
 
@@ -295,6 +307,23 @@ class ClimateMatrixCard extends HTMLElement {
     this._speed = Number(c.playback_speed ?? 1);
     if (!(this._speed > 0 && this._speed <= 10)) throw new Error('playback_speed: must be a number above 0, such as 0.5 for half speed');
     this._showTable = c.table !== false;
+    // groups: { Bedrooms: [Master, Bedroom 1], ... } (or a list of { name, rooms }), by room name.
+    const byName = new Map(c.rooms.map(r => [r.name, r.temperature]));
+    const groups = Array.isArray(c.groups) ? c.groups.map(g => [g?.name, g?.rooms]) : Object.entries(c.groups || {});
+    if (c.groups != null && typeof c.groups !== 'object') throw new Error('groups: must map group names to lists of room names');
+    this._groups = groups.map(([name, list]) => {
+      if (!name || !Array.isArray(list) || !list.length) throw new Error(`groups: ${name || 'each group'} needs a list of room names`);
+      return [String(name), new Set(list.map(n => {
+        if (!byName.has(n)) throw new Error(`groups: ${name} lists "${n}", which isn't the name of a room`);
+        return byName.get(n);
+      }))];
+    });
+    // The rooms picked to show (by temperature entity), or null for all. Kept per device.
+    this._filterKey = `climate-matrix-card:filter:${c.title ?? ''}:${c.rooms.map(r => r.temperature).join(',')}`;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(this._filterKey)); } catch (e) { /* none, or storage is off */ }
+    const ids = new Set(c.rooms.map(r => r.temperature)), kept = Array.isArray(saved) ? saved.filter(id => ids.has(id)) : [];
+    this._only = kept.length && kept.length < ids.size ? new Set(kept) : null;
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
                heat_color: '#e5534b', cool_color: '#4a90e2', fan_color: '#9e9e9e', ...c };
     this._k = null;                       // config changed: force a redraw
@@ -315,7 +344,9 @@ class ClimateMatrixCard extends HTMLElement {
         if (this._export && !this._export.blob && !this._export.error) return;   // exporting: the chart is busy
         if (e.target.closest('[data-live]')) { this._closePop(); return this._setWhen(null); }
         if (e.target.closest('[data-uncmp]')) { this._closePop(); return this._setCompare(0); }
-        if (e.target.closest('[data-pop]')) return this._pop ? this._closePop() : this._openPop();
+        if (e.target.closest('[data-unfilter]')) { this._closePop(); return this._setFilter(null); }
+        if (e.target.closest('[data-filter]')) return this._pop?.kind === 'filter' ? this._closePop() : (this._closePop(), this._openPop('filter'));
+        if (e.target.closest('[data-pop]')) return this._pop?.kind === 'time' ? this._closePop() : (this._closePop(), this._openPop());
         if (e.target.closest('.pop')) return this._popClick(e);
         if (this._pop) return this._closePop();   // a click elsewhere just closes the popover
         if (e.target.closest('[data-play]')) return this._togglePlay();
@@ -750,7 +781,7 @@ class ClimateMatrixCard extends HTMLElement {
     const L = look.vars, w = this._when, pad = 56, c = this.c;
     const focus = this._rows?.find(r => r.temperature === this._focus);
     const title = [c.title, focus?.name].filter(Boolean).join(' · ');
-    const sub = [this._whenLabel(), this._cmp ? `dashed: ${this._cmp} ${this._cmp === 1 ? 'day' : 'days'} earlier` : ''].filter(Boolean).join(' · ');
+    const sub = [this._whenLabel(), this._filterLabel(), this._cmp ? `dashed: ${this._cmp} ${this._cmp === 1 ? 'day' : 'days'} earlier` : ''].filter(Boolean).join(' · ');
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
     ctx.fillStyle = L['--primary-text-color']; ctx.font = `500 40px ${look.font}`;
@@ -852,25 +883,64 @@ class ClimateMatrixCard extends HTMLElement {
     const f = new Intl.DateTimeFormat(this._lang(), this._timeOpts(o));
     return f.formatRange ? f.formatRange(w.from, w.to) : `${f.format(w.from)} – ${f.format(w.to)}`;
   }
+  // ---- picking rooms ---------------------------------------------------------
+  _shows(r) { return !this._only || this._only.has(r.temperature); }
+  // Show only these rooms (temperature entities), or every room (null).
+  _setFilter(ids) {
+    const all = this.c.rooms.map(r => r.temperature);
+    this._only = ids && ids.size && ids.size < all.length ? new Set(ids) : null;
+    try {
+      if (this._only) localStorage.setItem(this._filterKey, JSON.stringify([...this._only]));
+      else localStorage.removeItem(this._filterKey);
+    } catch (e) { /* storage is off: the filter lasts until reload */ }
+    if (this._focus && this._only && !this._only.has(this._focus)) { this._focus = null; this._drawn = null; }
+    this._k = null; this._update();
+    if (this._pop?.kind === 'filter') this._renderPop();
+  }
+  // What the filter shows, in a word or two: a group's name, a room's, or how many rooms.
+  _filterLabel() {
+    const o = this._only;
+    if (!o) return '';
+    const g = this._groups.find(([, set]) => set.size === o.size && [...set].every(id => o.has(id)));
+    if (g) return g[0];
+    return o.size === 1 ? this.c.rooms.find(r => o.has(r.temperature))?.name : `${o.size} of ${this.c.rooms.length} rooms`;
+  }
+  _renderFilter(el) {
+    const o = this._only, label = this._filterLabel();
+    el.style.colorScheme = this._hass?.themes?.darkMode ? 'dark' : 'light';
+    const groups = this._groups.length ? `<div class="presets groups">
+        <button data-group="" class="${o ? '' : 'on'}">All</button>${this._groups.map(([name], i) =>
+        `<button data-group="${i + 1}" class="${label === name ? 'on' : ''}">${esc(name)}</button>`).join('')}</div>` : '';
+    const n = o ? o.size : this.c.rooms.length;
+    el.innerHTML = `${groups}<div class="picks" role="group" aria-label="Rooms">${this.c.rooms.map(r => {
+      const on = this._shows(r);
+      return `<label><input type="checkbox" data-pick="${esc(r.temperature)}" ${on ? 'checked' : ''} ${on && n === 1 ? 'disabled' : ''}>
+        <span class="sw" style="background:${esc(r.color || 'var(--primary-color)')}"></span>${esc(r.name)}</label>`;
+    }).join('')}</div>${o ? '<button class="live" data-unfilter>Show all rooms</button>' : ''}`;
+    el.hidden = false;
+  }
   // ---- the time popover -----------------------------------------------------
-  _openPop() {
-    this._pop = { tab: this._isRange() ? 'range' : 'at' };
+  _openPop(kind = 'time') {
+    this._pop = { kind, tab: this._isRange() ? 'range' : 'at' };
     this._renderPop();
     const el = this.shadowRoot.querySelector('.pop');
     el?.classList.add('opening');
     el?.addEventListener('animationend', () => el.classList.remove('opening'), { once: true });
-    if (this._skel) this.shadowRoot.querySelector('[data-pop]')?.setAttribute('aria-expanded', 'true');
+    if (this._skel) this.shadowRoot.querySelector(kind === 'filter' ? '[data-filter]' : '[data-pop]')?.setAttribute('aria-expanded', 'true');
   }
   _closePop(refocus) {
     if (!this._pop) return;
+    const sel = this._pop.kind === 'filter' ? '[data-filter]' : '[data-pop]';
     this._pop = null;
     const el = this.shadowRoot.querySelector('.pop');
     if (el) { el.hidden = true; el.innerHTML = ''; }
-    if (refocus) this.shadowRoot.querySelector('[data-pop]')?.focus();
+    this.shadowRoot.querySelectorAll('[aria-expanded]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    if (refocus) this.shadowRoot.querySelector(sel)?.focus();
   }
   _renderPop() {
     const el = this.shadowRoot.querySelector('.pop');
     if (!el || !this._pop) return;
+    if (this._pop.kind === 'filter') return this._renderFilter(el);
     const w = this._when, now = Date.now(), tab = this._pop.tab;
     const at = w && !this._isRange() ? w.at : now;
     const [from, to] = this._isRange() ? [w.from, w.to] : [now - 86400000, now];
@@ -898,6 +968,8 @@ class ClimateMatrixCard extends HTMLElement {
     return `max="${max}" value="${Math.min(max, Math.round((at - day) / 300000) * 5)}"`;
   }
   _popClick(e) {
+    const grp = e.target.closest('[data-group]')?.dataset.group;
+    if (grp != null) return this._setFilter(grp ? this._groups[grp - 1][1] : null);
     const tab = e.target.closest('[data-tab]')?.dataset.tab;
     if (tab) { this._pop.tab = tab; return this._renderPop(); }
     const cmp = e.target.closest('[data-cmp]')?.dataset.cmp;
@@ -907,6 +979,13 @@ class ClimateMatrixCard extends HTMLElement {
   }
   _popInput(e) {
     if (e.target.dataset?.k === 'seek') return this._seek(+e.target.value / 1000);
+    const pick = e.target.dataset?.pick;
+    if (pick) {
+      if (e.type !== 'change') return;
+      const ids = new Set(this._only || this.c.rooms.map(r => r.temperature));
+      if (e.target.checked) ids.add(pick); else ids.delete(pick);
+      return this._setFilter(ids);
+    }
     const k = e.target.dataset?.k;
     if (!k || !this._pop) return;
     const pop = this.shadowRoot.querySelector('.pop'), val = n => pop.querySelector(`[data-k="${n}"]`)?.value;
@@ -963,7 +1042,7 @@ class ClimateMatrixCard extends HTMLElement {
       const tu = unitOf(h.states[r.temperature]?.attributes?.unit_of_measurement) || unit;
       const t = convert(read(r.temperature), tu, unit), rh = read(r.humidity);
       return { ...r, tableOnly: !!r.table_only, t, rh, dp: dew(t, rh, unit), tUnit: tu };
-    }).filter(r => !isNaN(r.t) && !isNaN(r.rh));
+    }).filter(r => this._shows(r) && !isNaN(r.t) && !isNaN(r.rh));
     const setpoints = this._setpoints(therm, unit);
     // Each room's difference from the thermostat's own reading (NaN without a thermostat).
     const tt = convert(parseFloat(therm?.attributes?.current_temperature),
@@ -1247,7 +1326,7 @@ class ClimateMatrixCard extends HTMLElement {
     }
     // Playing back: keep the axes fitted to the whole range, so they don't creep as trails grow.
     if (this._play) {
-      const k = JSON.stringify([this._when, focusKey, this._cmp, !!this._ghost, this._unitKey]);
+      const k = JSON.stringify([this._when, focusKey, this._cmp, !!this._ghost, this._unitKey, this._only && [...this._only]]);
       if (this._fit?.k !== k) {
         const p = this._play;
         this._play = null;
@@ -1306,8 +1385,11 @@ class ClimateMatrixCard extends HTMLElement {
     return out;
   }
   _header(L) {
-    const w = this._when, f = L.focus, open = this._pop ? 'true' : 'false';
+    const w = this._when, f = L.focus, open = this._pop?.kind === 'time' ? 'true' : 'false', fopen = this._pop?.kind === 'filter' ? 'true' : 'false';
     let right = f ? `<button class="zoom" data-zoomout>${esc(f.name)}${w ? '' : ` · last ${L.mins} min`} ✕</button>` : '';
+    right += this._only
+      ? `<span class="flt"><button data-filter aria-expanded="${fopen}" aria-label="Change rooms shown">${FUNNEL}${esc(this._filterLabel())}</button><button data-unfilter aria-label="Show all rooms">✕</button></span>`
+      : `<button class="clock" data-filter aria-expanded="${fopen}" aria-label="Pick rooms to show" title="Pick rooms to show">${FUNNEL}</button>`;
     if (this._cmp) right += `<span class="cmp"><button data-pop aria-label="Change comparison" title="Compared with ${this._cmp} ${this._cmp === 1 ? 'day' : 'days'} earlier">vs −${this._cmp} ${this._cmp === 1 ? 'day' : 'days'}${this._ghostJob ? ' …' : ''}</button><button data-uncmp aria-label="Stop comparing">✕</button></span>`;
     right += w
       ? `<span class="when"><button data-pop aria-expanded="${open}" aria-label="Change time">${CLOCK}${esc(this._whenLabel())}${this._pastJob ? ' …' : ''}</button><button data-live aria-label="Back to live">✕</button></span>`
@@ -1448,6 +1530,15 @@ class ClimateMatrixCard extends HTMLElement {
       .right>*{white-space:nowrap} .cmp{display:inline-flex;align-items:center;border-radius:14px;border:1px dashed var(--divider-color);color:var(--secondary-text-color)}
       .cmp button{all:unset;cursor:pointer;padding:2px 4px 2px 9px} .cmp button[data-uncmp]{padding:2px 9px 2px 4px}
       .cmp button:hover{color:var(--primary-text-color)} .cmp button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+      .flt{display:inline-flex;align-items:center;border-radius:14px;background:color-mix(in srgb, var(--primary-text-color) 9%, transparent);color:var(--primary-text-color)}
+      .flt button{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:3px 4px 3px 9px;border-radius:14px} .flt svg{color:var(--secondary-text-color)}
+      .flt button[data-unfilter]{padding:3px 9px 3px 4px;color:var(--secondary-text-color)} .flt button:hover{color:var(--primary-text-color)} .flt button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+      .presets.groups{flex-wrap:wrap} .presets.groups button{flex:0 1 auto;padding:3px 10px}
+      .picks{display:grid;gap:2px;max-height:300px;overflow:auto;margin:0 -4px;padding:0 4px}
+      .pop .picks label{display:flex;align-items:center;gap:8px;padding:3px 2px;color:var(--primary-text-color);cursor:pointer;border-radius:6px}
+      .pop .picks label:hover{background:color-mix(in srgb, var(--primary-text-color) 6%, transparent)}
+      .picks input{margin:0;accent-color:var(--primary-color)} .picks input:disabled+.sw{opacity:.6}
+      .sw{width:10px;height:10px;border-radius:50%;flex:none}
       .pop .sub{color:var(--secondary-text-color);margin:2px 0 -4px;padding-top:8px;border-top:1px solid var(--divider-color)}
       table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px} th{font-weight:400;color:var(--secondary-text-color)}
       th,td{text-align:right;padding:4px 6px;border-bottom:1px solid var(--divider-color);white-space:nowrap} th:first-child,td:first-child{text-align:left}
