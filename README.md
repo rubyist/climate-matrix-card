@@ -12,6 +12,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Zooms in on one room when you click it
 - Looks back in time: see every room at a past moment, or replay a time range as trails
 - Compares with an earlier day, drawing where each room was then as a faint ghost
+- Works out how fast each room heats (or cools) while the system runs, and drifts while it's off
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover, with a glow wherever the heat, AC or fan was running
 - Shows your thermostat's heat and cool setpoints as red and blue lines, and how far each room is from the thermostat's own reading
 - Calculates the dew point, shown in red above 60 °F (15.6 °C), and draws curves of equal dew point across the chart
@@ -37,6 +38,22 @@ While you're looking at the past, the header shows the time you picked. Click it
 ![A 10-hour range overnight](images/history.png)
 
 **Compare with earlier** is at the bottom of the picker. Pick 1, 2, 3 or 7 days, and the chart adds a ghost for each room: a hollow dot where it was that many days earlier, its trail dashed behind it, and a dotted link to where it is now. It works live, for a moment, or for a range. For example, open last night's range and compare it with 1 day earlier to see whether a change made a difference. The table shows how far each reading has moved since then, in small print next to it. The header shows "vs −1 day" while comparing; click its ✕ to stop.
+
+### Heating and idle rates
+
+When you look at a range in which the heat or AC ran, the table adds two columns. Both are in degrees per hour:
+
+- **Heating** (or **Cooling**) is how fast the room warms while the system runs. In small print, it's compared with the thermostat's own spot: a room at 2.0× warms twice as fast as the thermostat, so it gains about twice as much heat every cycle and overshoots. Partly closing that room's registers should bring it toward 1×.
+- **Idle** is how fast the room drifts while the system and fan are off. In winter it's how quickly the room loses heat.
+- **Fan** appears when the fan ran on its own, for example on a circulation schedule. The fan moves air between rooms, so warm rooms cool and cool rooms warm while it runs. Keeping it apart from idle keeps the idle rate an honest measure of heat loss.
+
+Click a header to sort by it. Zoom in on a room for a summary line with its rates, how many minutes after the system starts it begins to respond, how long the system ran, and (with `outdoor` set) its idle rate per 10° of indoor–outdoor difference. In the overview, the line gives the thermostat's own rates.
+
+How they're worked out:
+
+- Each room is given a response delay, so the minutes just after the system starts count as idle and the minutes just after it stops count as running. The delay is the one, from 0 to 20 minutes, that best separates the two rates.
+- Minutes right around each start and stop are skipped, because thermostats report their state every few minutes.
+- With readings in 0.1° steps every few minutes, expect the rates to be within about 20%. That's plenty for comparing rooms, or the same room before and after a change.
 
 History comes from Home Assistant's recorder, so you can look back as far as it keeps data (10 days by default).
 
@@ -103,6 +120,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `zone_color` | `'#9b5cff'` | Color of the comfort zone |
 | `highlight_color` | `'#c2a36b'` | Color of table rows outside the comfort zone |
 | `thermostat` | none | A `climate` entity whose setpoints to show: red for heat and blue for cool. A line is solid while that system is running, and dashed while it's idle. Trails glow red while the heat was running, blue while the AC was, and gray while only the fan was, so you can see how each room responds to a cycle. The table also gets a Δ column: each room's temperature minus the thermostat's reading, in the heat or cool color when it's 2 °F (1 °C) or more. |
+| `outdoor` | none | An outdoor temperature sensor. With it, idle rates also show per 10° of indoor–outdoor difference, so nights with different weather compare fairly. |
 | `heat_color` | `'#e5534b'` | Color of the heat setpoint line and the trail glow while heating |
 | `cool_color` | `'#4a90e2'` | Color of the cool setpoint line and the trail glow while cooling |
 | `fan_color` | `'#9e9e9e'` | Color of the trail glow while only the fan runs |

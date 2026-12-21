@@ -129,6 +129,67 @@ function actsOf(list) {
   let a = {};
   return (list || []).map(e => [e.lu * 1000, (a = e.a || a).hvac_action ?? null]);
 }
+// How fast a temperature changes while the system runs and while it's idle, over [from, to].
+// `list` is [[ms, value], ...], `acts` the thermostat's [[ms, hvac_action], ...], and `kind`
+// 'heat' or 'cool'. Fan-only time gets its own rate (`fan`), apart from idle. Rooms respond a few minutes after the system starts (and keep going a few
+// after it stops), so each minute is judged by the system's state `lag` minutes earlier, with
+// the lag (0-20 min) that best separates the two rates. Summing minute-by-minute changes makes
+// coarse 0.1° readings average out. With `out` (an outdoor [[ms, value], ...]), also the
+// average indoor-outdoor difference while idle. Rates are per hour; null without enough data.
+function rates(list, acts, from, to, kind, out, maxLag = 20) {
+  const N = Math.floor((to - from) / 60000);
+  if (N < 60 || !list?.length) return null;
+  const T = new Float64Array(N + 1), S = new Uint8Array(N);
+  // Hold each reading until the next (history only records changes): drawing a straight line
+  // between two readings ten minutes apart would smear a rise into the idle minutes before it.
+  for (let k = 0; k <= N; k++) { const i = indexAt(list, from + k * 60000); T[k] = i < 0 ? NaN : list[i][1]; }
+  for (let k = 0; k < N; k++) {
+    const a = KIND[acts[indexAt(acts, from + k * 60000)]?.[1]];
+    // 1 running, 0 idle, 3 fan only (it moves air around, so it gets its own rate), 2 the other
+    // system (ignored)
+    S[k] = a === kind ? 1 : a === 'fan' ? 3 : a === 'heat' || a === 'cool' ? 2 : 0;
+  }
+  // Thermostats report their state every few minutes, so each start and stop is a little off.
+  // Count only minutes at least `M` from a change, where the state is certain.
+  const M = 2, Q = new Uint8Array(N);
+  for (let k = 0; k < N; k++) {
+    let same = true;
+    for (let j = Math.max(0, k - M); j <= Math.min(N - 1, k + M) && same; j++) same = S[j] === S[k];
+    Q[k] = same ? S[k] : 2;
+  }
+  const fits = [];
+  for (let L = 0; L <= maxLag; L++) {
+    let on = 0, onN = 0, off = 0, offN = 0, fan = 0, fanN = 0;
+    for (let k = L; k < N; k++) {
+      const d = T[k + 1] - T[k];
+      if (isNaN(d)) continue;
+      const q = Q[k - L];
+      if (q === 1) { on += d; onN++; } else if (q === 0) { off += d; offN++; } else if (q === 3) { fan += d; fanN++; }
+    }
+    if (onN < 10 || offN < 10) continue;
+    const ron = on / onN * 60, roff = off / offN * 60, score = kind === 'heat' ? ron - roff : roff - ron;
+    fits.push({ score, lag: L, on: ron, off: roff, fan: fanN >= 10 ? fan / fanN * 60 : undefined });
+  }
+  if (!fits.length) return null;
+  // Fairly regular cycles make a lag one cycle longer fit almost as well, so prefer a clearly
+  // shorter lag (by 8 min or more) when it fits nearly as well as the best one.
+  let best = fits.reduce((a, f) => f.score > a.score ? f : a);
+  const alt = fits.find(f => f.lag <= best.lag - 8 && f.score >= best.score - Math.abs(best.score) * 0.05);
+  if (alt) best = alt;
+  let on = 0;
+  for (let k = 0; k < N; k++) if (S[k] === 1) on++;
+  best.duty = on / N;
+  if (out?.length) {
+    let sum = 0, n = 0;
+    for (let k = best.lag; k < N; k++) {
+      if (Q[k - best.lag] !== 0) continue;
+      const o = valueAt(out, from + k * 60000);
+      if (o !== undefined && !isNaN(T[k])) { sum += T[k] - o; n++; }
+    }
+    if (n >= 10) best.gap = sum / n;
+  }
+  return best;
+}
 // Index of the last entry at or before `at` in a list sorted by time ([[ms, ...], ...]), or -1.
 function indexAt(list, at) {
   let lo = 0, hi = list.length - 1, i = -1;
@@ -169,6 +230,7 @@ class ClimateMatrixCard extends HTMLElement {
     if (!['on', 'off', 'hover'].includes(this._trailMode)) throw new Error('trail: must be on, off or hover');
     this._trailMins = Math.max(1, Number(c.trail_minutes ?? 60) || 60);
     if (c.table != null && typeof c.table !== 'boolean') throw new Error('table: must be true or false');
+    if (c.outdoor != null && typeof c.outdoor !== 'string') throw new Error('outdoor: must be a temperature entity');
     if (c.dew_lines != null && typeof c.dew_lines !== 'boolean') throw new Error('dew_lines: must be true or false');
     this._showTable = c.table !== false;
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
@@ -509,7 +571,7 @@ class ClimateMatrixCard extends HTMLElement {
   }
   async _fetchPast(from, to) {
     const h = this._hass, c = this.c, out = { from, to, hist: new Map(), therm: [] };
-    const ids = [...new Set(c.rooms.flatMap(r => [r.temperature, r.humidity]))].filter(Boolean);
+    const ids = [...new Set([...c.rooms.flatMap(r => [r.temperature, r.humidity]), c.outdoor])].filter(Boolean);
     if (!h?.callWS) return out;
     const q = { type: 'history/history_during_period', start_time: new Date(from).toISOString(),
                 end_time: new Date(to).toISOString(), significant_changes_only: false };
@@ -651,6 +713,11 @@ class ClimateMatrixCard extends HTMLElement {
     const tt = convert(parseFloat(therm?.attributes?.current_temperature),
       unitOf(h.config?.unit_system?.temperature) || unit, unit);
     for (const r of rows) r.dt = r.t - tt;
+    this._stats = this._isRange() ? this._rangeStats(unit) : null;
+    for (const r of rows) {
+      const st = this._stats?.rooms.get(r.temperature);
+      r.hr = st ? st.on : NaN; r.ir = st ? st.off : NaN; r.fr = st?.fan ?? NaN; r.rate = st;
+    }
     const ghost = this._ghostData();
     // Comparing: each room's readings at the time compared, for the table's changes.
     if (ghost) for (const r of rows) {
@@ -667,6 +734,59 @@ class ClimateMatrixCard extends HTMLElement {
     this._unitKey = unit;
     this._zone = { t: this._unit.zone, h: [40, 60], ...c.zone };
     this._render();
+  }
+  // Heating (or cooling) and idle rates for every room and the thermostat over the range shown,
+  // worked out once per range: { mode, duty, therm, rooms: Map(temperature entity -> rates) }.
+  // Null when the system barely ran.
+  _rangeStats(unit) {
+    const past = this._past, w = this._when, c = this.c, h = this._hass;
+    if (!past || !past.acts) return null;
+    if (this._statsFor?.past === past && this._statsFor.unit === unit && this._statsFor.w === w) return this._statsFor.stats;
+    const from = Math.max(w.from, past.from), to = Math.min(w.to, past.to);
+    let heat = 0, cool = 0;
+    for (let i = 0; i < past.acts.length; i++) {
+      const a = KIND[past.acts[i][1]], t0 = Math.max(from, past.acts[i][0]), t1 = Math.min(to, past.acts[i + 1]?.[0] ?? to);
+      if (t1 > t0) { if (a === 'heat') heat += t1 - t0; else if (a === 'cool') cool += t1 - t0; }
+    }
+    let stats = null;
+    if (Math.max(heat, cool) >= 600000) {
+      const mode = cool > heat ? 'cool' : 'heat';
+      const inUnit = (list, u) => !list ? list : u === unit ? list : list.map(([t, v]) => [t, convert(v, u, unit)]);
+      const haUnit = unitOf(h.config?.unit_system?.temperature) || unit;
+      const ou = unitOf(h.states[c.outdoor]?.attributes?.unit_of_measurement) || haUnit;
+      const outdoor = c.outdoor ? inUnit(past.hist.get(c.outdoor), ou) : null;
+      const therm = rates(past.therm.map(([t, s]) => [t, convert(parseFloat(s.attributes.current_temperature), haUnit, unit)])
+        .filter(([, v]) => !isNaN(v)), past.acts, from, to, mode, outdoor);
+      const rooms = new Map();
+      for (const r of c.rooms) {
+        if (!r.temperature || r.temperature === c.outdoor) continue;
+        const tu = unitOf(h.states[r.temperature]?.attributes?.unit_of_measurement) || unit;
+        const st = rates(inUnit(past.hist.get(r.temperature), tu), past.acts, from, to, mode, outdoor);
+        if (st) { if (therm && Math.abs(therm.on) > 0.05) st.ratio = st.on / therm.on; rooms.set(r.temperature, st); }
+      }
+      const hasFan = [...rooms.values()].some(x => x.fan !== undefined);
+      stats = { mode, duty: (mode === 'heat' ? heat : cool) / (to - from), therm, rooms, hasFan };
+    }
+    this._statsFor = { past, unit, w, stats };
+    return stats;
+  }
+  // One line under the chart about the range's rates: the zoomed-in room's, or the house's.
+  _statsLine(focus) {
+    const st = this._stats;
+    if (!st) return '';
+    const u = '°/h', f = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1) + u;
+    const sys = st.mode === 'heat' ? 'heat' : 'AC', ing = st.mode === 'heat' ? 'heating' : 'cooling';
+    const ran = `the ${sys} ran ${Math.round(st.duty * 100)}% of the time`, fan = x => x.fan !== undefined ? ` · fan only ${f(x.fan)}` : '';
+    const idle = x => x.gap != null && Math.abs(x.gap) >= 3
+      ? `idle ${f(x.off)} (${f(x.off / Math.abs(x.gap) * 10)} per 10° ${x.gap > 0 ? 'warmer than' : 'cooler than'} outside)` : `idle ${f(x.off)}`;
+    if (focus) {
+      const x = st.rooms.get(focus.temperature);
+      if (!x) return `<b>${esc(focus.name)}</b> · not enough readings for rates · ${ran}`;
+      const lag = x.lag ? `responds after ~${x.lag} min` : 'responds right away';
+      return `<b>${esc(focus.name)}</b> · ${ing} ${f(x.on)}${x.ratio != null ? ` (${x.ratio.toFixed(1)}× the thermostat)` : ''} · ${idle(x)}${fan(x)} · ${lag} · ${ran}`;
+    }
+    const t = st.therm;
+    return t ? `Thermostat · ${ing} ${f(t.on)} · ${idle(t)}${fan(t)} · ${ran}` : ran[0].toUpperCase() + ran.slice(1);
   }
   // The thermostat's active setpoints, in the card's unit: [{ kind: 'heat' | 'cool', t, on }]
   _setpoints(s, unit) {
@@ -694,9 +814,10 @@ class ClimateMatrixCard extends HTMLElement {
   }
   _sorted() {
     const { col, dir } = this._sort;
-    if (!col) return this._rows;
-    return [...this._rows].sort((a, b) => dir * (col === 'name'
-      ? String(a.name).localeCompare(String(b.name), undefined, { numeric: true }) : a[col] - b[col]));
+    if (!col || ['hr', 'ir', 'fr'].includes(col) && !this._stats) return this._rows;   // rate columns come and go
+    return [...this._rows].sort((a, b) => col === 'name'
+      ? dir * String(a.name).localeCompare(String(b.name), undefined, { numeric: true })
+      : isNaN(a[col]) || isNaN(b[col]) ? isNaN(a[col]) - isNaN(b[col]) : dir * (a[col] - b[col]));   // blanks last
   }
   _textWidth(s) {
     const ctx = this._ctx || (this._ctx = document.createElement('canvas').getContext('2d'));
@@ -712,7 +833,23 @@ class ClimateMatrixCard extends HTMLElement {
     const s = this._sort;
     const root = this.shadowRoot.querySelector('table');
     if (!root) return;
-    const cols = COLS.filter(([k]) => k !== 'dt' || this._hasDelta);
+    // A range where the system ran gets each room's heating (or cooling) and idle rates.
+    const st = this._stats, cols = COLS.filter(([k]) => k !== 'dt' || this._hasDelta);
+    if (st) cols.splice(cols.findIndex(([k]) => k === 'rh'), 0,
+      ['hr', st.mode === 'heat' ? 'Heating' : 'Cooling', `°/h while the ${st.mode === 'heat' ? 'heat' : 'AC'} runs (allowing for the room's delay), and in small print compared with the thermostat's spot`],
+      ['ir', 'Idle', `°/h while the ${st.mode === 'heat' ? 'heat' : 'AC'} and fan are off`],
+      ...st.hasFan ? [['fr', 'Fan', '°/h while only the fan runs, moving air between rooms']] : []);
+    const rate = v => isNaN(v) ? '—' : Math.abs(v) < 0.05 ? '0.0' : (v > 0 ? '+' : '−') + Math.abs(v).toFixed(1);
+    const cell = {
+      name: r => `<td>${esc(r.name)}</td>`,
+      t: r => `<td>${r.t.toFixed(1)}°${chg(r, 't')}</td>`,
+      dt: r => delta(r),
+      hr: r => `<td>${rate(r.hr)}${r.rate?.ratio != null ? `<span class="chg">${r.rate.ratio.toFixed(1)}×</span>` : ''}</td>`,
+      ir: r => `<td>${rate(r.ir)}</td>`,
+      fr: r => `<td>${rate(r.fr)}</td>`,
+      rh: r => `<td>${r.rh.toFixed(1)}%${chg(r, 'rh')}</td>`,
+      dp: r => `<td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°${chg(r, 'dp')}</td>`,
+    };
     // Rooms 2 °F (1 °C) or more off the thermostat get the heat or cool color.
     const far = this._unitKey === 'C' ? 1 : 2;
     const delta = r => `<td class="dt" style="${Math.abs(r.dt) >= far ? `color:${r.dt > 0 ? this.c.heat_color : this.c.cool_color}` : ''}">${
@@ -723,13 +860,20 @@ class ClimateMatrixCard extends HTMLElement {
       const d = r[k] - r.then[k];
       return `<span class="chg">${Math.abs(d) < 0.05 ? '±0' : (d > 0 ? '+' : '−') + Math.abs(d).toFixed(1)}</span>`;
     };
-    root.innerHTML = `<thead><tr>${cols.map(([k, label]) => {
+    root.innerHTML = `<thead><tr>${cols.map(([k, label, tip]) => {
       const on = s.col === k;
-      return `<th aria-sort="${on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-col="${k}" class="${on ? 'on' : ''}">${label}<span class="arr">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></button></th>`;
+      return `<th aria-sort="${on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-col="${k}" class="${on ? 'on' : ''}"${tip ? ` title="${tip}"` : ''}>${label}<span class="arr">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></button></th>`;
     }).join('')}</tr></thead><tbody>
-      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} zoomable" data-room="${esc(r.temperature)}"><td>${esc(r.name)}</td><td>${r.t.toFixed(1)}°${chg(r, 't')}</td>${this._hasDelta ? delta(r) : ''}<td>${r.rh.toFixed(1)}%${chg(r, 'rh')}</td>
-        <td class="${r.dp > this._unit.muggy ? 'warn' : ''}">${r.dp.toFixed(1)}°${chg(r, 'dp')}</td></tr>`).join('')}${
+      ${this._sorted().map(r => `<tr class="${this._isOut(r) ? 'out' : ''} ${r.temperature === this._focus ? 'focus' : ''} zoomable" data-room="${esc(r.temperature)}">${cols.map(([k]) => cell[k](r)).join('')}</tr>`).join('')}${
       !this._rows.length && this._when ? `<tr class="empty"><td colspan="${cols.length}">No readings recorded at this time</td></tr>` : ''}</tbody>`;
+    // With small print in many cells (rates, comparing) a narrow card can't fit it all on one
+    // line: stack the small print under each value instead.
+    root.classList.remove('stack');
+    if (root.querySelector('.chg')) {
+      const box = root.parentElement, cs = getComputedStyle(box);
+      const room = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      if (room > 0 && root.offsetWidth > room + 1) root.classList.add('stack');
+    }
     if (focusCol) root.querySelector(`button[data-col="${focusCol}"]`)?.focus();
     if (this._hot) this._hover(this._hot);   // keep the glow when a reading updates mid-hover
   }
@@ -1043,6 +1187,7 @@ class ClimateMatrixCard extends HTMLElement {
       .dewl{fill:none;stroke:var(--secondary-text-color);stroke-opacity:.2;stroke-width:1;pointer-events:none}
       .dewl.muggy{stroke:var(--error-color);stroke-opacity:.4;stroke-dasharray:4 3}
       .chart text.dewl-lbl{font-size:10px;fill:var(--secondary-text-color);fill-opacity:.8;pointer-events:none} .chart text.dewl-lbl.muggy{fill:var(--error-color)}
+      .stats{margin:6px 2px 0;font-size:12px;line-height:1.5;color:var(--secondary-text-color)} .stats[hidden]{display:none} .stats b{font-weight:500;color:var(--primary-text-color)}
       .player{display:flex;align-items:center;gap:10px;margin:6px 0 2px;font-size:13px;color:var(--secondary-text-color)} .player[hidden]{display:none}
       .player button{all:unset;cursor:pointer;display:inline-flex;padding:3px;border-radius:50%;color:var(--primary-color)}
       .player button:hover{background:color-mix(in srgb, var(--primary-color) 14%, transparent)} .player button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
@@ -1069,6 +1214,7 @@ class ClimateMatrixCard extends HTMLElement {
       tr.out td{background:color-mix(in srgb, ${c.highlight_color} 13%, transparent)}
       tbody td{transition:background-color .15s}
       .chg{display:inline-block;min-width:3.2em;margin-left:5px;font-size:11px;color:var(--secondary-text-color);font-variant-numeric:tabular-nums}
+      table.stack .chg{display:block;min-width:0;margin:-2px 0 0;line-height:1.2}
       tr.hot td{background:color-mix(in srgb, var(--primary-text-color) 9%, transparent)}
       tr.out.hot td{background:color-mix(in srgb, ${c.highlight_color} 28%, transparent)}
       tr.out td:first-child{box-shadow:inset 3px 0 0 ${c.highlight_color}} td:first-child,th:first-child{padding-left:10px}
@@ -1080,7 +1226,7 @@ class ClimateMatrixCard extends HTMLElement {
       @keyframes cm-in{from{opacity:0}}
       .enter-in .lbl,.enter-in .lead,.enter-out .lbl,.enter-out .lead{animation:cm-in .3s ease-out backwards}
       .warn{color:var(--error-color)}</style>
-      <ha-card><h2></h2><svg class="chart" viewBox="0 0 ${W} ${H}"></svg><div class="player" hidden></div>${this._showTable ? '<table></table>' : ''}<div class="pop" role="dialog" aria-label="Time" hidden></div></ha-card>`;
+      <ha-card><h2></h2><svg class="chart" viewBox="0 0 ${W} ${H}"></svg><div class="stats" hidden></div><div class="player" hidden></div>${this._showTable ? '<table></table>' : ''}<div class="pop" role="dialog" aria-label="Time" hidden></div></ha-card>`;
       this._skel = this.c;
     }
     const root = this.shadowRoot;
@@ -1090,6 +1236,9 @@ class ClimateMatrixCard extends HTMLElement {
     svg.innerHTML = g;
     this._renderTable(focusCol);
     this._renderPlayer();
+    const sl = root.querySelector('.stats'), line = this._statsLine(focus);
+    if (sl.innerHTML !== line) sl.innerHTML = line;
+    sl.hidden = !line;
   }
   getCardSize() { return this._showTable ? 8 : 5; }
   // Starter config for the card picker: devices that report both temperature and humidity.
