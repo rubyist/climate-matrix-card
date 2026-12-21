@@ -35,7 +35,7 @@ Click the clock in the top corner to open the history picker:
 
   To save the playback as a video, press the download button at the end of the bar. The card plays the range frame by frame and saves an MP4 at 1920×1080. The video shows the chart as it looks right then, zoomed in or comparing included, with a header showing the time and whether the heat, AC or fan is running. On an iPad or phone, tap **Save video** when it's ready to open the share sheet. Browsers that can't encode MP4 directly record it in real time instead.
 
-While you're looking at the past, the header shows the time you picked. Click it to change it, or click its ✕ (or **Back to live** in the picker) to return to live readings. Zooming works the same way, with markers at clock times instead of minutes ago.
+While you're looking at the past, the header shows the time you picked. Click it to change it, or click its ✕ (or **Back to live** in the picker) to return to live readings. Zooming works the same way, with markers at clock times instead of minutes ago. Times follow the **Time format** in your Home Assistant profile (12 hour, 24 hour, or your language's or device's default).
 
 ![A 10-hour range overnight](images/history.png)
 

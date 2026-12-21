@@ -835,11 +835,21 @@ class ClimateMatrixCard extends HTMLElement {
     return out;
   }
   _lang() { return this._hass?.locale?.language || this._hass?.language; }
-  _fmt(ms, o) { return new Date(ms).toLocaleString(this._lang(), o); }
+  // Times follow the user's Home Assistant profile: 12 or 24 hour, the language's habit, or the
+  // device's. A bare hour gets its minutes in 24 hour time ("06:00", not "06").
+  _timeOpts(o) {
+    if (!o.hour) return o;
+    let f = this._hass?.locale?.time_format;
+    if (f === 'system') f = /h1[12]/.test(new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hourCycle) ? '12' : '24';
+    if (f === '12') return { ...o, hourCycle: 'h12' };
+    if (f === '24') return { ...o, minute: o.minute || '2-digit', hourCycle: 'h23' };
+    return o;
+  }
+  _fmt(ms, o) { return new Date(ms).toLocaleString(this._lang(), this._timeOpts(o)); }
   _whenLabel() {
     const w = this._when, o = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
     if (!this._isRange()) return this._fmt(w.at, o);
-    const f = new Intl.DateTimeFormat(this._lang(), o);
+    const f = new Intl.DateTimeFormat(this._lang(), this._timeOpts(o));
     return f.formatRange ? f.formatRange(w.from, w.to) : `${f.format(w.from)} – ${f.format(w.to)}`;
   }
   // ---- the time popover -----------------------------------------------------
