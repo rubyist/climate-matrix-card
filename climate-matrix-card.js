@@ -292,6 +292,8 @@ class ClimateMatrixCard extends HTMLElement {
     if (c.table != null && typeof c.table !== 'boolean') throw new Error('table: must be true or false');
     if (c.outdoor != null && typeof c.outdoor !== 'string') throw new Error('outdoor: must be a temperature entity');
     if (c.dew_lines != null && typeof c.dew_lines !== 'boolean') throw new Error('dew_lines: must be true or false');
+    this._speed = Number(c.playback_speed ?? 1);
+    if (!(this._speed > 0 && this._speed <= 10)) throw new Error('playback_speed: must be a number above 0, such as 0.5 for half speed');
     this._showTable = c.table !== false;
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
                heat_color: '#e5534b', cool_color: '#4a90e2', fan_color: '#9e9e9e', ...c };
@@ -540,8 +542,9 @@ class ClimateMatrixCard extends HTMLElement {
     this._update();
   }
   // ---- playing a range back ------------------------------------------------
-  // About a second per hour of range, from 8 to 30 seconds.
-  _playDur() { const w = this._when; return Math.min(30000, Math.max(8000, (w.to - w.from) / 3600)); }
+  // About a second per hour of range, from 8 to 30 seconds;
+  // playback_speed scales it: 0.5 takes twice as long.
+  _playDur() { const w = this._when; return Math.min(30000, Math.max(8000, (w.to - w.from) / 3600)) / this._speed; }
   _togglePlay() {
     if (!this._isRange()) return;
     if (this._play?.playing) return this._pausePlay();

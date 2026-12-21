@@ -128,6 +128,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `fan_color` | `'#9e9e9e'` | Color of the trail glow while only the fan runs |
 | `table` | `true` | Set to `false` to show only the chart, for dashboards where the table takes up too much room. `table_only` rooms then don't appear at all. |
 | `dew_lines` | `true` | Set to `false` to hide the dew point curves on the chart |
+| `playback_speed` | `1` | How fast a range plays back, and how long its exported video runs. At `1` a range plays at about a second per hour, between 8 and 30 seconds in all. `0.5` plays at half speed (twice as long) and `2` at double speed |
 | `trail` | `on` | Each room's trail of recent readings: `on`, `off`, or `hover` to show it only while you hover over the room. Trails come from Home Assistant's history. A zoomed-in room always shows its trail. |
 | `trail_minutes` | `60` | Length of the trails, in minutes, including when zoomed in |
 | `t_min`, `t_max` | automatic | Fixed limits for the temperature axis |
