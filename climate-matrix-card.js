@@ -141,6 +141,8 @@ const localDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pa
 const localStamp = ms => { const d = new Date(ms); return `${localDay(ms)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 const midnight = ms => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const CLOCK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+const PLAY = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
+const PAUSE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6.5" y="5.5" width="4" height="13" rx="1"/><rect x="13.5" y="5.5" width="4" height="13" rx="1"/></svg>';
 const CMP = [[0, 'Off'], [1, '1 d'], [2, '2 d'], [3, '3 d'], [7, '7 d']];
 const PRESETS = [[360, '6 h'], [720, '12 h'], [1440, '24 h'], [4320, '3 d'], [10080, '7 d']];
 
@@ -181,6 +183,7 @@ class ClimateMatrixCard extends HTMLElement {
     this._when = null;                    // null: live; { at } a moment; { from, to } a range (ms)
     this._past = null; this._pastJob = null; this._pop = null;
     this._cmp = 0; this._ghost = null; this._ghostJob = null;   // compare: days earlier, and its history
+    this._stopPlay(); this._play = null;  // playing a range back: { at, playing }
     if (!this.shadowRoot) {
       this.attachShadow({ mode: 'open' });
       this.shadowRoot.addEventListener('click', e => {
@@ -189,12 +192,13 @@ class ClimateMatrixCard extends HTMLElement {
         if (e.target.closest('[data-pop]')) return this._pop ? this._closePop() : this._openPop();
         if (e.target.closest('.pop')) return this._popClick(e);
         if (this._pop) return this._closePop();   // a click elsewhere just closes the popover
+        if (e.target.closest('[data-play]')) return this._togglePlay();
         const b = e.target.closest('button[data-col]');
         if (b) return this._cycleSort(b.dataset.col);
-        if (e.target.closest('[data-zoomout]')) return this._zoom(null);
+        if (e.target.closest('[data-zoomout]')) return this._pausePlay(), this._zoom(null);
         const room = e.target.closest('[data-room]')?.dataset.room;
-        if (room && this._rows?.some(r => r.temperature === room)) this._zoom(this._focus === room ? null : room);
-        else if (e.target.closest('svg.chart') && this._focus) this._zoom(null);   // empty chart area
+        if (room && this._rows?.some(r => r.temperature === room)) this._pausePlay(), this._zoom(this._focus === room ? null : room);
+        else if (e.target.closest('svg.chart') && this._focus) this._pausePlay(), this._zoom(null);   // empty chart area
       });
       this.shadowRoot.addEventListener('mouseover', e => this._hover(e.target.closest('[data-room]')?.dataset.room));
       this.addEventListener('mouseleave', () => this._hover());
@@ -209,13 +213,13 @@ class ClimateMatrixCard extends HTMLElement {
     this._tick = setInterval(() => { if (this._rows && !this._when && (this._minutes() || this._focus)) this._render(); }, 60000);
     document.addEventListener('click', this._docClick);
   }
-  disconnectedCallback() { clearInterval(this._tick); this._stopAnim(); document.removeEventListener('click', this._docClick); }
+  disconnectedCallback() { clearInterval(this._tick); this._stopAnim(); this._pausePlay(); document.removeEventListener('click', this._docClick); }
   // The time the chart shows (now, unless looking at the past), and how many minutes of trail
   // lead up to it: a range's whole length, or the trail setting (always on when zoomed in).
-  _now() { return this._when ? this._when.to ?? this._when.at : Date.now(); }
+  _now() { return this._play ? this._play.at : this._when ? this._when.to ?? this._when.at : Date.now(); }
   _isRange() { return this._when?.to != null; }
   _span(zoomed) {
-    if (this._isRange()) return Math.round((this._when.to - this._when.from) / 60000);
+    if (this._isRange()) return Math.max(1, Math.round((this._now() - this._when.from) / 60000));
     return zoomed ? this._trailMins : this._minutes();
   }
   _mode() { return this._isRange() ? 'on' : this._trailMode; }
@@ -318,11 +322,11 @@ class ClimateMatrixCard extends HTMLElement {
     if (za > 0.01) g += `<text x="${X(z.t[1]) - 6}" y="${Y(z.h[1]) + 16}" text-anchor="end" fill="${c.zone_color}" opacity="${za}">comfort zone</text>`;
     for (const p of this._setpointList)
       g += `<line x1="${X(p.t)}" x2="${X(p.t)}" y1="${M.t}" y2="${H - M.b}" stroke="${c[p.kind + '_color']}" class="setpoint ${p.kind} ${p.on ? 'on' : ''}"/>`;
-    for (const { r, ghost, dot } of rooms) {   // ghosts come and go with their room's dot
+    for (const { r, ghost, dot, zoomed } of rooms) {   // ghosts come and go with their room's dot
       const a = lerp(dot[0], dot[1], e), col = r.color || 'var(--primary-color)';
       if (a < 0.01 || !ghost.length) continue;
-      const end = ghost.at(-1);
-      g += `<line x1="${X(end[0])}" y1="${Y(end[1])}" x2="${X(r.t)}" y2="${Y(r.rh)}" stroke="${col}" class="ghost-link" opacity="${a.toFixed(3)}"/>`;
+      const end = ghost.at(-1), la = a * (1 - lerp(zoomed[0], zoomed[1], e));   // the link fades out zooming in
+      if (la > 0.01) g += `<line x1="${X(end[0])}" y1="${Y(end[1])}" x2="${X(r.t)}" y2="${Y(r.rh)}" stroke="${col}" class="ghost-link" opacity="${la.toFixed(3)}"/>`;
       if (ghost.length > 1) g += `<polyline points="${ghost.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" stroke="${col}" class="ghost" opacity="${a.toFixed(3)}"/>`;
       g += `<circle cx="${X(end[0])}" cy="${Y(end[1])}" r="4" stroke="${col}" class="ghost-dot" opacity="${a.toFixed(3)}"/>`;
     }
@@ -405,9 +409,62 @@ class ClimateMatrixCard extends HTMLElement {
   // Show a moment ({ at }), a range ({ from, to }) or live (null).
   _setWhen(w) {
     cancelAnimationFrame(this._whenFrame); this._whenFrame = null;   // a pending slider move is stale now
+    this._stopPlay(); this._play = null;
     this._when = w;
     this._k = null;
     this._update();
+  }
+  // ---- playing a range back ------------------------------------------------
+  // About a second per hour of range, from 8 to 30 seconds.
+  _playDur() { const w = this._when; return Math.min(30000, Math.max(8000, (w.to - w.from) / 3600)); }
+  _togglePlay() {
+    if (!this._isRange()) return;
+    if (this._play?.playing) return this._pausePlay();
+    const w = this._when, at = this._play && this._play.at < w.to ? this._play.at : w.from;   // from the start once it ended
+    this._play = { at, playing: true };
+    let t0 = null, a0 = at, last = 0;
+    const step = ts => {
+      if (!this._play?.playing) return;
+      t0 ??= ts;
+      const at = Math.min(w.to, a0 + (ts - t0) / this._playDur() * (w.to - w.from));
+      this._play.at = at;
+      // A frame can take a while with long trails: draw at most ~30 times a second.
+      if (at >= w.to) { this._stopPlay(); this._play = null; this._k = null; this._update(); return this._renderPlayer(); }
+      if (ts - last > 30 && !this._anim) { last = ts; this._k = null; this._update(); this._renderPlayer(); }
+      this._playFrame = requestAnimationFrame(step);
+    };
+    this._playFrame = requestAnimationFrame(step);
+    this._k = null; this._update(); this._renderPlayer();
+  }
+  _stopPlay() { cancelAnimationFrame(this._playFrame); this._playFrame = null; if (this._play) this._play.playing = false; }
+  _pausePlay() { if (this._play?.playing) { this._stopPlay(); this._renderPlayer(); } }
+  // Jump to a point in the range (0..1), paused.
+  _seek(f) {
+    if (!this._isRange()) return;
+    const w = this._when;
+    this._stopPlay();
+    this._play = { at: w.from + (w.to - w.from) * Math.min(1, Math.max(0, f)), playing: false };
+    this._seekFrame ||= requestAnimationFrame(() => { this._seekFrame = null; this._k = null; this._update(); this._renderPlayer(); });
+  }
+  // The play bar under the chart, for ranges: built once per range, then only its parts change.
+  _renderPlayer() {
+    const el = this.shadowRoot.querySelector('.player');
+    if (!el) return;
+    if (!this._isRange()) { el.hidden = true; el.innerHTML = ''; el._w = null; return; }
+    const w = this._when, p = this._play, at = p ? p.at : w.to;
+    if (el._w !== w) {
+      el._w = w;
+      el.innerHTML = `<button data-play aria-label="Play"></button><input type="range" data-k="seek" min="0" max="1000" aria-label="Playback position"><span class="ptime"></span>`;
+    }
+    el.hidden = false;
+    const b = el.querySelector('[data-play]'), playing = !!p?.playing;
+    b.innerHTML = playing ? PAUSE : PLAY;
+    b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    const seek = el.querySelector('[data-k="seek"]');
+    if (this.shadowRoot.activeElement !== seek || playing) seek.value = String(Math.round((at - w.from) / (w.to - w.from) * 1000));
+    seek.style.setProperty('--p', `${(at - w.from) / (w.to - w.from) * 100}%`);
+    const o = w.to - w.from > 86400000 ? { weekday: 'short', hour: 'numeric', minute: '2-digit' } : { hour: 'numeric', minute: '2-digit' };
+    el.querySelector('.ptime').textContent = this._fmt(at, o);
   }
   // Compare with the same view `days` earlier (0: off).
   _setCompare(days) {
@@ -531,6 +588,7 @@ class ClimateMatrixCard extends HTMLElement {
     if (m) { const now = Date.now(); this._setWhen({ from: now - m * 60000, to: now }); this._renderPop(); }
   }
   _popInput(e) {
+    if (e.target.dataset?.k === 'seek') return this._seek(+e.target.value / 1000);
     const k = e.target.dataset?.k;
     if (!k || !this._pop) return;
     const pop = this.shadowRoot.querySelector('.pop'), val = n => pop.querySelector(`[data-k="${n}"]`)?.value;
@@ -682,9 +740,16 @@ class ClimateMatrixCard extends HTMLElement {
     if (!th || !hh || !mins) return path;
     if (ghost) now -= ghost.off;
     const acts = ghost ? [] : this._actSrc(), act = at => KIND[acts[indexAt(acts, at)]?.[1]] || null;
-    for (let i = mins, step = Math.max(1, Math.ceil(mins / 300)); i > 0; i -= step) {
-      const at = now - i * 60000, t = valueAt(th, at), rh = valueAt(hh, at);
-      if (t !== undefined && rh !== undefined) path.push([convert(t, r.tUnit, this._unitKey), rh, 1 - i / mins, act(at)]);
+    // Sample on a grid fixed to the clock, not counted back from `now`, so as time moves (live,
+    // or playing a range back) the points stay put and only the newest stretch grows. A range
+    // keeps one spacing for its whole length, so it doesn't change partway through playback.
+    const w = this._when, full = this._isRange() ? (w.to - w.from) / 60000 : mins;
+    const step = Math.max(1, Math.ceil(full / 300)) * 60000;
+    // A range's trails start exactly at its start (shifted, for a ghost), not at a rounded span.
+    const start = this._isRange() && mins === this._span(true) ? w.from - (ghost?.off || 0) : now - mins * 60000, len = now - start || 1;
+    for (let at = Math.ceil(start / step) * step; at < now; at += step) {
+      const t = valueAt(th, at), rh = valueAt(hh, at);
+      if (t !== undefined && rh !== undefined) path.push([convert(t, r.tUnit, this._unitKey), rh, (at - start) / len, act(at)]);
     }
     if (ghost) {                          // a ghost ends where the room was at the time compared
       const t = valueAt(th, now), rh = valueAt(hh, now);
@@ -779,6 +844,16 @@ class ClimateMatrixCard extends HTMLElement {
       tx = axis(pts.map(p => p[0]), [Math.min(zt[0], ...sp), Math.max(zt[1], ...sp)], this._unit.pad, this._unit.snap, c.t_min, c.t_max);
       hy = axis(pts.map(p => Math.min(98, Math.max(2, p[1]))), this._zone.h, 2, 5, c.h_min, c.h_max);
     }
+    // Playing back: keep the axes fitted to the whole range, so they don't creep as trails grow.
+    if (this._play) {
+      const k = JSON.stringify([this._when, focusKey, this._cmp, !!this._ghost, this._unitKey]);
+      if (this._fit?.k !== k) {
+        const p = this._play;
+        this._play = null;
+        try { const full = this._layout(focusKey); this._fit = { k, tx: full.tx, hy: full.hy }; } finally { this._play = p; }
+      }
+      ({ tx, hy } = this._fit);
+    }
     return { now, fit, focus, shown, mins, paths, ghosts, tx, hy };
   }
   // A zoomed-in room's markers every 15 minutes (or wider, for long trails), so you can tell
@@ -870,10 +945,11 @@ class ClimateMatrixCard extends HTMLElement {
     for (const [r, data] of L.ghosts) {
       const col = r.color || 'var(--primary-color)', end = data.at(-1), key = esc(r.temperature);
       if (data.length > 1) ghosts.push(`<polyline points="${data.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" stroke="${col}" class="ghost" data-room="${key}"/>`);
-      // a faint link from where the room was to where it is, so each ghost finds its room
+      // A faint link from where the room was to where it is, so each ghost finds its room.
+      // Zoomed in on one room there's no doubt which room it is, so no link.
       const now = paths.get(r)?.at(-1) || [r.t, r.rh];
-      ghosts.push(`<line x1="${X(end[0])}" y1="${Y(end[1])}" x2="${X(now[0])}" y2="${Y(now[1])}" stroke="${col}" class="ghost-link" data-room="${key}"/>`,
-        `<circle cx="${X(end[0])}" cy="${Y(end[1])}" r="4" stroke="${col}" class="ghost-dot" data-room="${key}"/>`);
+      if (!focus) ghosts.push(`<line x1="${X(end[0])}" y1="${Y(end[1])}" x2="${X(now[0])}" y2="${Y(now[1])}" stroke="${col}" class="ghost-link" data-room="${key}"/>`);
+      ghosts.push(`<circle cx="${X(end[0])}" cy="${Y(end[1])}" r="4" stroke="${col}" class="ghost-dot" data-room="${key}"/>`);
     }
     for (const [r, data] of paths) {
       for (const { kind, pts } of this._runs(data)) {
@@ -967,6 +1043,15 @@ class ClimateMatrixCard extends HTMLElement {
       .dewl{fill:none;stroke:var(--secondary-text-color);stroke-opacity:.2;stroke-width:1;pointer-events:none}
       .dewl.muggy{stroke:var(--error-color);stroke-opacity:.4;stroke-dasharray:4 3}
       .chart text.dewl-lbl{font-size:10px;fill:var(--secondary-text-color);fill-opacity:.8;pointer-events:none} .chart text.dewl-lbl.muggy{fill:var(--error-color)}
+      .player{display:flex;align-items:center;gap:10px;margin:6px 0 2px;font-size:13px;color:var(--secondary-text-color)} .player[hidden]{display:none}
+      .player button{all:unset;cursor:pointer;display:inline-flex;padding:3px;border-radius:50%;color:var(--primary-color)}
+      .player button:hover{background:color-mix(in srgb, var(--primary-color) 14%, transparent)} .player button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+      .player input{flex:1;min-width:0;margin:0;height:4px;appearance:none;-webkit-appearance:none;border-radius:2px;cursor:pointer;
+        background:linear-gradient(to right, var(--primary-color) var(--p, 100%), var(--divider-color) var(--p, 100%))}
+      .player input::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:var(--primary-color);border:none}
+      .player input::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--primary-color);border:none}
+      .player input:focus-visible{outline:2px solid var(--primary-color);outline-offset:4px}
+      .ptime{min-width:5.5em;text-align:right;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
       .ghost{fill:none;stroke-width:1.5;stroke-dasharray:3 3;stroke-opacity:.4;stroke-linejoin:round;pointer-events:none;transition:stroke-opacity .15s}
       .ghost.hot{stroke-opacity:.8} .zoomed .ghost{stroke-opacity:.6} .trail-hover .ghost:not(.hot){stroke-opacity:0}
       .ghost-link{stroke-width:1;stroke-dasharray:1 3;stroke-linecap:round;stroke-opacity:.45;pointer-events:none} .ghost-link.hot{stroke-opacity:.9}
@@ -995,7 +1080,7 @@ class ClimateMatrixCard extends HTMLElement {
       @keyframes cm-in{from{opacity:0}}
       .enter-in .lbl,.enter-in .lead,.enter-out .lbl,.enter-out .lead{animation:cm-in .3s ease-out backwards}
       .warn{color:var(--error-color)}</style>
-      <ha-card><h2></h2><svg class="chart" viewBox="0 0 ${W} ${H}"></svg>${this._showTable ? '<table></table>' : ''}<div class="pop" role="dialog" aria-label="Time" hidden></div></ha-card>`;
+      <ha-card><h2></h2><svg class="chart" viewBox="0 0 ${W} ${H}"></svg><div class="player" hidden></div>${this._showTable ? '<table></table>' : ''}<div class="pop" role="dialog" aria-label="Time" hidden></div></ha-card>`;
       this._skel = this.c;
     }
     const root = this.shadowRoot;
@@ -1004,6 +1089,7 @@ class ClimateMatrixCard extends HTMLElement {
     svg.setAttribute('class', `chart trail-${focus ? 'on zoomed' : this._mode()}${this._enter ? ` enter-${this._enter}` : ''}`);
     svg.innerHTML = g;
     this._renderTable(focusCol);
+    this._renderPlayer();
   }
   getCardSize() { return this._showTable ? 8 : 5; }
   // Starter config for the card picker: devices that report both temperature and humidity.

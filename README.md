@@ -30,7 +30,7 @@ Click another room's row to switch to it. Rows for `table_only` rooms zoom too, 
 Click the clock in the top corner to open the history picker:
 
 - **Moment** shows every room as it was at a past time. Pick a day and drag the slider to scrub through it; the chart, table and setpoint lines follow.
-- **Range** shows a stretch of time. Pick a preset (6 h, 12 h, 24 h, 3 d or 7 d) or set your own start and end. Each dot sits at the end of the range, and its trail covers the whole range.
+- **Range** shows a stretch of time. Pick a preset (6 h, 12 h, 24 h, 3 d or 7 d) or set your own start and end. Each dot sits at the end of the range, and its trail covers the whole range. Press ▶ under the chart to play the range back: the dots move through it, the trails grow behind them, and the table, setpoint lines and heating glow follow along. Drag the bar to jump to any point.
 
 While you're looking at the past, the header shows the time you picked. Click it to change it, or click its ✕ (or **Back to live** in the picker) to return to live readings. Zooming works the same way, with markers at clock times instead of minutes ago.
 
