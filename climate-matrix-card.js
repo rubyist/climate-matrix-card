@@ -14,6 +14,11 @@ const dew = (t, RH, unit) => {
   const T = convert(t, unit, 'C'), g = Math.log(RH / 100) + 17.62 * T / (243.12 + T);
   return convert(243.12 * g / (17.62 - g), 'C', unit);
 };
+// Relative humidity at temperature t that gives dew point d (both in `unit`), by inverting Magnus.
+const rhAt = (t, d, unit) => {
+  const T = convert(t, unit, 'C'), D = convert(d, unit, 'C');
+  return 100 * Math.exp(17.62 * D / (243.12 + D) - 17.62 * T / (243.12 + T));
+};
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const COLS = [['name', 'Area'], ['t', 'Temp'], ['dt', 'Δ'], ['rh', 'RH'], ['dp', 'Dew pt']];
@@ -162,6 +167,7 @@ class ClimateMatrixCard extends HTMLElement {
     if (!['on', 'off', 'hover'].includes(this._trailMode)) throw new Error('trail: must be on, off or hover');
     this._trailMins = Math.max(1, Number(c.trail_minutes ?? 60) || 60);
     if (c.table != null && typeof c.table !== 'boolean') throw new Error('table: must be true or false');
+    if (c.dew_lines != null && typeof c.dew_lines !== 'boolean') throw new Error('dew_lines: must be true or false');
     this._showTable = c.table !== false;
     this.c = { title: 'Climate matrix', zone_color: '#9b5cff', highlight_color: '#c2a36b',
                heat_color: '#e5534b', cool_color: '#4a90e2', fan_color: '#9e9e9e', ...c };
@@ -308,6 +314,7 @@ class ClimateMatrixCard extends HTMLElement {
     g += `<g clip-path="url(#plot)"><rect x="${X(z.t[0])}" y="${Y(z.h[1])}" width="${X(z.t[1]) - X(z.t[0])}" height="${Y(z.h[0]) - Y(z.h[1])}"
            fill="${c.zone_color}" fill-opacity=".12" stroke="${c.zone_color}" stroke-dasharray="4 3"/>`;
     const za = lerp(zoneLabel[0], zoneLabel[1], e);
+    g += this._dewLines(view.tx, view.hy, X, Y, za > 0.01 ? [{ x0: X(z.t[1]) - 6 - this._textWidth('comfort zone'), x1: X(z.t[1]) - 6, y0: Y(z.h[1]) + 4, y1: Y(z.h[1]) + 20 }] : []).svg;
     if (za > 0.01) g += `<text x="${X(z.t[1]) - 6}" y="${Y(z.h[1]) + 16}" text-anchor="end" fill="${c.zone_color}" opacity="${za}">comfort zone</text>`;
     for (const p of this._setpointList)
       g += `<line x1="${X(p.t)}" x2="${X(p.t)}" y1="${M.t}" y2="${H - M.b}" stroke="${c[p.kind + '_color']}" class="setpoint ${p.kind} ${p.on ? 'on' : ''}"/>`;
@@ -698,6 +705,50 @@ class ClimateMatrixCard extends HTMLElement {
     }
     return runs;
   }
+  // Curves of equal dew point across the plot, so rooms sharing the same air line up along one.
+  // Spaced to give a handful in view, plus the muggy threshold in the warning color. Each is
+  // labeled where it enters the plot at the top or left edge, unless that spot is taken.
+  // Returns { svg, boxes } (the label boxes, for the room labels to steer around).
+  _dewLines(tx, hy, X, Y, blocked = [], op = 1) {
+    if (this.c.dew_lines === false) return { svg: '', boxes: [] };
+    const u = this._unitKey, [tlo, thi] = tx, [hlo, hhi] = hy;
+    const dlo = dew(tlo, Math.max(1, hlo), u), dhi = dew(thi, Math.min(100, hhi), u);
+    const step = (u === 'F' ? [1, 2, 5, 10, 20] : [0.5, 1, 2, 5, 10]).find(s => (dhi - dlo) / s <= 7) || 20;
+    const lines = [];
+    for (let d = Math.ceil(dlo / step) * step; d < dhi; d += step) lines.push({ d, muggy: false });
+    const mug = this._unit.muggy;
+    if (mug > dlo && mug < dhi) {
+      const near = lines.find(l => Math.abs(l.d - mug) < 1e-6);
+      if (near) near.muggy = true; else lines.push({ d: mug, muggy: true });
+    }
+    let svg = '';
+    const boxes = [], N = 48;
+    for (const { d, muggy } of lines) {
+      const pts = [];
+      for (let i = 0; i <= N; i++) {
+        const t = tlo + (thi - tlo) * i / N, rh = rhAt(t, d, u);
+        if (rh <= 100) pts.push([t, rh]);
+      }
+      if (pts.length < 2) continue;
+      svg += `<polyline points="${pts.map(([t, rh]) => `${X(t).toFixed(1)},${Y(Math.min(rh, hhi + (hhi - hlo))).toFixed(1)}`).join(' ')}" class="dewl ${muggy ? 'muggy' : ''}"${op < 1 ? ` opacity="${op.toFixed(3)}"` : ''}/>`;
+      // Where it enters the plot: the left edge if it's already below the top there, else the top.
+      const rl = rhAt(tlo, d, u);
+      let x, y;
+      if (rl <= hhi && rl >= hlo) { x = X(tlo) + 3; y = Y(rl) + 11; }
+      else if (rl > hhi) {
+        // solve rhAt(t) = hhi for t: the dew point d at humidity hhi has temperature t
+        const D = convert(d, u, 'C'), g = 17.62 * D / (243.12 + D) - Math.log(hhi / 100), t = convert(243.12 * g / (17.62 - g), 'C', u);
+        if (t >= thi) continue;
+        x = X(t) + 3; y = M.t + 11;
+      } else continue;
+      const text = `${+d.toFixed(1)}°`, w = this._textWidth(text) * 10 / 13;
+      const box = { x0: x, x1: x + w, y0: y - 9, y1: y + 2 };
+      if (box.x1 > W - M.r || box.y1 > H - M.b || [...blocked, ...boxes].some(b => overlap(box, b) > 0)) continue;
+      boxes.push(box);
+      svg += `<text x="${x}" y="${y}" class="dewl-lbl ${muggy ? 'muggy' : ''}"${op < 1 ? ` opacity="${op.toFixed(3)}"` : ''}>${text}</text>`;
+    }
+    return { svg, boxes };
+  }
   // A trail's opacity by age (0 oldest, 1 newest). A range keeps its oldest end visible.
   _fade(age) { return (this._isRange() ? 0.16 : 0.08) + (this._isRange() ? 0.47 : 0.55) * age * age; }
   // What the chart shows for a zoomed-in room (by temperature entity) or the overview (null).
@@ -807,6 +858,7 @@ class ClimateMatrixCard extends HTMLElement {
           <rect x="${X(z.t[0])}" y="${Y(z.h[1])}" width="${X(z.t[1]) - X(z.t[0])}" height="${Y(z.h[0]) - Y(z.h[1])}" clip-path="url(#plot)"
            fill="${c.zone_color}" fill-opacity=".12" stroke="${c.zone_color}" stroke-dasharray="4 3"/>`;
     if (!focus) g += `<text x="${X(z.t[1]) - 6}" y="${Y(z.h[1]) + 16}" text-anchor="end" fill="${c.zone_color}">comfort zone</text>`;
+    g += '<!--dew-->';                    // filled in once the room labels are placed
     // Thermostat setpoints: solid while that system is running, dashed while idle.
     for (const p of this._setpointList) if (p.t >= tx.lo && p.t <= tx.hi)
       g += `<line x1="${X(p.t)}" x2="${X(p.t)}" y1="${m.t}" y2="${H - m.b}" stroke="${c[p.kind + '_color']}"
@@ -845,6 +897,11 @@ class ClimateMatrixCard extends HTMLElement {
     const zx = X(z.t[1]) - 6, zy = Y(z.h[1]);
     const spots = placeLabels(pts, { x0: m.l, x1: W - 2, y0: 2, y1: H - m.b },
       focus ? [] : [{ x0: zx - this._textWidth('comfort zone'), x1: zx, y0: zy + 4, y1: zy + 20 }], this._spots);
+    // Dew point curves go under everything, and their labels give way to the rooms'.
+    const zoneBox = focus ? [] : [{ x0: zx - this._textWidth('comfort zone'), x1: zx, y0: zy + 4, y1: zy + 20 }];
+    const dl = this._dewLines([tx.lo, tx.hi], [hy.lo, hy.hi], X, Y,
+      [...zoneBox, ...spots.map(sp => sp.box), ...pts.map(p => ({ x0: p.x - 6, x1: p.x + 6, y0: p.y - 6, y1: p.y + 6 }))]);
+    g = g.replace('<!--dew-->', `<g clip-path="url(#plot)">${dl.svg}</g>`);
     const lines = pts.map((p, i) => spots[i].line
       ? `<line x1="${spots[i].line[0]}" y1="${spots[i].line[1]}" x2="${spots[i].line[2]}" y2="${spots[i].line[3]}" stroke="${p.col}" class="lead" data-room="${esc(p.key)}"/>` : '');
     // Halos (visible on hover only), then hover targets, then dots, so a neighbor's
@@ -907,6 +964,9 @@ class ClimateMatrixCard extends HTMLElement {
       .act{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:calc(var(--o) * .7);pointer-events:none;transition:stroke-opacity .15s}
       .act.hot{stroke-opacity:calc(var(--o) * .9 + .1)} .zoomed .act{stroke-opacity:min(.7, calc(var(--o) * .7 + .25))}
       .trail-hover .act:not(.hot){stroke-opacity:0}
+      .dewl{fill:none;stroke:var(--secondary-text-color);stroke-opacity:.2;stroke-width:1;pointer-events:none}
+      .dewl.muggy{stroke:var(--error-color);stroke-opacity:.4;stroke-dasharray:4 3}
+      .chart text.dewl-lbl{font-size:10px;fill:var(--secondary-text-color);fill-opacity:.8;pointer-events:none} .chart text.dewl-lbl.muggy{fill:var(--error-color)}
       .ghost{fill:none;stroke-width:1.5;stroke-dasharray:3 3;stroke-opacity:.4;stroke-linejoin:round;pointer-events:none;transition:stroke-opacity .15s}
       .ghost.hot{stroke-opacity:.8} .zoomed .ghost{stroke-opacity:.6} .trail-hover .ghost:not(.hot){stroke-opacity:0}
       .ghost-link{stroke-width:1;stroke-dasharray:1 3;stroke-linecap:round;stroke-opacity:.45;pointer-events:none} .ghost-link.hot{stroke-opacity:.9}

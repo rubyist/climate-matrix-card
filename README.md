@@ -14,7 +14,7 @@ A Home Assistant dashboard card that plots every room's temperature and humidity
 - Compares with an earlier day, drawing where each room was then as a faint ghost
 - Draws a fading trail behind each dot showing where the room was over the last hour, always or only on hover, with a glow wherever the heat, AC or fan was running
 - Shows your thermostat's heat and cool setpoints as red and blue lines, and how far each room is from the thermostat's own reading
-- Calculates the dew point, shown in red above 60 °F (15.6 °C)
+- Calculates the dew point, shown in red above 60 °F (15.6 °C), and draws curves of equal dew point across the chart
 - Works in Fahrenheit or Celsius, following your Home Assistant settings
 
 ### Zooming in on a room
@@ -107,6 +107,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | `cool_color` | `'#4a90e2'` | Color of the cool setpoint line and the trail glow while cooling |
 | `fan_color` | `'#9e9e9e'` | Color of the trail glow while only the fan runs |
 | `table` | `true` | Set to `false` to show only the chart, for dashboards where the table takes up too much room. `table_only` rooms then don't appear at all. |
+| `dew_lines` | `true` | Set to `false` to hide the dew point curves on the chart |
 | `trail` | `on` | Each room's trail of recent readings: `on`, `off`, or `hover` to show it only while you hover over the room. Trails come from Home Assistant's history. A zoomed-in room always shows its trail. |
 | `trail_minutes` | `60` | Length of the trails, in minutes, including when zoomed in |
 | `t_min`, `t_max` | automatic | Fixed limits for the temperature axis |
@@ -153,6 +154,8 @@ Highlighted rows are indoor rooms whose temperature or humidity is outside your 
 - **Similar dew points, different RH:** the rooms hold about the same moisture, and temperature explains the difference. For example, 69.8 °F at 44% and 67.4 °F at 48% both have a dew point of about 47 °F. If the cooler room is outside your comfort zone, it needs heat, not a dehumidifier.
 - **One room several degrees higher:** something may be adding moisture, such as a shower, cooking, drying laundry, a damp crawlspace or a leak.
 - **One room several degrees lower:** it may be getting drier outdoor air, or have a dehumidifier running.
+
+**On the chart,** the faint curves join every temperature and humidity with the same dew point, labeled at the top or left edge. Rooms on or near the same curve hold about the same moisture, wherever they sit. A room well above the others' curve has extra moisture, and one well below has less. The 60 °F (15.6 °C) curve, where air starts to feel muggy, is dashed red.
 
 As a rough guide to how it feels:
 
