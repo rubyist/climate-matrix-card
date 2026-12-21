@@ -681,7 +681,7 @@ class ClimateMatrixCard extends HTMLElement {
     right += w
       ? `<span class="when"><button data-pop aria-expanded="${open}" aria-label="Change time">${CLOCK}${esc(this._whenLabel())}${this._pastJob ? ' …' : ''}</button><button data-live aria-label="Back to live">✕</button></span>`
       : `<button class="clock" data-pop aria-expanded="${open}" aria-label="Look back in time" title="Look back in time">${CLOCK}</button>`;
-    return `<span>${esc(this.c.title)}</span><span class="right">${right}</span>`;
+    return `<span>${esc(this.c.title ?? "")}</span><span class="right">${right}</span>`;
   }
   _render() {
     // Mid-zoom, or waiting to start one: the zoom draws the finished chart when it ends.

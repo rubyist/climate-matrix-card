@@ -94,7 +94,7 @@ Replace the sensor names with your own. You can find them under **Developer tool
 | Option | Default | What it does |
 | --- | --- | --- |
 | `rooms` | *required* | The list of rooms, described below |
-| `title` | `Climate matrix` | Heading at the top of the card |
+| `title` | `Climate matrix` | Heading at the top of the card. Leave it empty (`title:` or `title: ''`) for no heading. |
 | `unit` | from Home Assistant | `F` or `C`, to show a different unit from the one Home Assistant uses |
 | `zone` | see below | Comfort zone: low and high temperature (`t`) and humidity (`h`) |
 | `zone_color` | `'#9b5cff'` | Color of the comfort zone |
